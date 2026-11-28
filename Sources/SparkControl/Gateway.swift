@@ -22,13 +22,16 @@ final class HTTPConnection: @unchecked Sendable {
     init(_ nw: NWConnection) { self.nw = nw }
 
     private func receive() async throws -> Data? {
-        try await withCheckedThrowingContinuation { cont in
-            nw.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { data, _, done, error in
-                if let error { cont.resume(throwing: error) }
-                else if let data, !data.isEmpty { cont.resume(returning: data) }
-                else if done { cont.resume(returning: nil) }
-                else { cont.resume(returning: Data()) }
-            }
+        try await withCheckedThrowingContinuation { cont in receive(cont) }
+    }
+
+    /// An empty, unfinished read asks again here rather than handing the read loops nothing to spin on.
+    private func receive(_ cont: CheckedContinuation<Data?, Error>) {
+        nw.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [self] data, _, done, error in
+            if let error { cont.resume(throwing: error) }
+            else if let data, !data.isEmpty { cont.resume(returning: data) }
+            else if done { cont.resume(returning: nil) }
+            else { receive(cont) }
         }
     }
 
@@ -164,7 +167,16 @@ final class Gateway: @unchecked Sendable {
         catch HTTPError.chunked { return await sendError(c, 411, "Chunked request bodies aren't supported. Send Content-Length.") }
         catch HTTPError.tooLarge { return await sendError(c, 413, "Request too large.") }
         catch { return }
+        // A client that stops reading stalls send() forever; cut it off when the backend side would give up too.
+        let responseDeadline = Task { try await Task.sleep(for: .seconds(7200)); c.nw.cancel() }
+        defer { responseDeadline.cancel() }
         await handle(req, c)
+    }
+
+    /// The scheme is case-insensitive (RFC 9110); the key is not.
+    static func bearer(_ header: String?, is key: String) -> Bool {
+        guard let header, header.count > 7, header.prefix(7).lowercased() == "bearer " else { return false }
+        return header.dropFirst(7) == key
     }
 
     private func handle(_ req: HTTPRequest, _ c: HTTPConnection) async {
@@ -177,7 +189,7 @@ final class Gateway: @unchecked Sendable {
         if s.settings.apiKey.isEmpty, req.header("origin") != nil {
             return await sendError(c, 403, "Set an API key in Settings to use the gateway from a browser.", type: "authentication_error")
         }
-        if !s.settings.apiKey.isEmpty, req.header("authorization") != "Bearer \(s.settings.apiKey)" {
+        if !s.settings.apiKey.isEmpty, !Self.bearer(req.header("authorization"), is: s.settings.apiKey) {
             return await sendError(c, 401, "Invalid API key.", type: "authentication_error")
         }
 

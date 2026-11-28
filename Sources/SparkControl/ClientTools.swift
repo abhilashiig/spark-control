@@ -281,9 +281,15 @@ enum ClientTool: String, CaseIterable, Identifiable {
         let old = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
         let new = try edit(old)
         guard new != old else { return }
+        // Both files hold the gateway key, and an atomic write replaces the file with default permissions.
+        let fm = FileManager.default
+        let mode = (try? fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int) ?? 0o600
         if !old.isEmpty {
-            try old.write(to: file.appendingPathExtension("spark-control.bak"), atomically: true, encoding: .utf8)
+            let bak = file.appendingPathExtension("spark-control.bak")
+            try old.write(to: bak, atomically: true, encoding: .utf8)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: bak.path)
         }
         try new.write(to: file, atomically: true, encoding: .utf8)
+        try? fm.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
     }
 }

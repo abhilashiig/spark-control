@@ -644,6 +644,8 @@ check(oe.start.hasSuffix(#"/api/embed -d '{"model":"qwen3-embedding:0.6b","input
       && oc.start.hasSuffix(#"/api/generate -d '{"model":"qwen3:8b","keep_alive":-1}' >/dev/null"#)
       && oc.start.hasPrefix("curl -sf http://localhost:11434/api/version >/dev/null || sudo -n systemctl start ollama;"),
       "Ollama models load and unload through its API: embedding models through /api/embed")
+check(Ollama.commands(#"a"b\c/d"#, embedding: false).stop.contains(#"{"model":"a\"b\\c/d","keep_alive":0}"#),
+      "Ollama: model names are JSON-escaped in the request body")
 
 let piOut = try! ClientTool.pi.apply(to: #"{"providers": {"homelab": {"baseUrl": "http://x"}}}"#, models: [vl], gateway: gw)
 let pp = (try! JSONSerialization.jsonObject(with: Data(piOut.utf8)) as! [String: Any])["providers"] as! [String: Any]

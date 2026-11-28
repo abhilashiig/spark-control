@@ -695,7 +695,7 @@ struct ModelRow: View {
                     Text("This model is gated on Hugging Face. Access is per repository: open this exact model's page signed in as the account the Spark uses (`hf auth whoami` on the Spark), accept its terms, then Retry. If the Spark isn't signed in, run `hf auth login` on it first.")
                         .font(.system(size: 12)).foregroundStyle(Color.text2)
                         .fixedSize(horizontal: false, vertical: true)
-                    Link("Open \(repo) on Hugging Face", destination: URL(string: "https://huggingface.co/\(repo)")!)
+                    Link("Open \(repo) on Hugging Face", destination: URL(string: "https://huggingface.co")!.appending(path: repo))
                         .font(.system(size: 12)).tint(.link)
                 }
             }

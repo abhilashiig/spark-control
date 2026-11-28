@@ -417,7 +417,7 @@ struct ModelView: View {
     }
 
     private func quickStart(_ r: Recipe) -> String {
-        let auth = state.config.gateway.apiKey.isEmpty ? "" : "\n  -H \"Authorization: Bearer \(state.toolGateway.apiKey)\" \\"
+        let auth = state.config.gateway.apiKey.isEmpty ? "" : "\n  -H \(SSH.quote("Authorization: Bearer \(state.toolGateway.apiKey)")) \\"
         let body = r.isEmbedding
             ? "'{\"model\": \"\(r.apiID)\",\n       \"input\": \"Hello\"}'"
             : "'{\"model\": \"\(r.apiID)\",\n       \"messages\": [{\"role\": \"user\", \"content\": \"Hello\"}]}'"

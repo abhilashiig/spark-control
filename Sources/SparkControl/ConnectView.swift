@@ -7,6 +7,7 @@ struct ConnectView: View {
     @State private var modelID: UUID?
     @State private var snippet = Snippet.curl
     @State private var fromLAN = false
+    @State private var confirmLAN = false
     @State private var testing = false
     @State private var reply: String?
 
@@ -71,7 +72,13 @@ struct ConnectView: View {
                 HStack(spacing: 8) {
                     Text("Off for other devices.").font(.system(size: 12)).foregroundStyle(Color.text2)
                     Spacer(minLength: 0)
-                    Button("Allow") { state.config.gateway.allowLAN = true }.buttonStyle(PillButtonStyle())
+                    Button("Allow") { confirmLAN = true }.buttonStyle(PillButtonStyle())
+                        .confirmationDialog("Allow other devices?", isPresented: $confirmLAN) {
+                            Button("Allow") { state.config.gateway.allowLAN = true }
+                        } message: {
+                            Text(keySet ? "Requests travel unencrypted over your network."
+                                 : "Requests travel unencrypted, and with no API key anyone on your network can use the Spark.")
+                        }
                 }
             }
             field("Base URL") { CopyField(value: baseURL) }
@@ -187,7 +194,8 @@ struct ConnectView: View {
 
     private var codeText: String {
         let url = baseURL, m = model?.apiID ?? "MODEL"
-        let auth = keySet ? "\n  -H \"Authorization: Bearer \(key)\" \\" : ""
+        let auth = keySet ? "\n  -H \(SSH.quote("Authorization: Bearer \(key)")) \\" : ""
+        let k = key.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         switch snippet {
         case .curl:
             return """
@@ -202,7 +210,7 @@ struct ConnectView: View {
             return """
             from openai import OpenAI
 
-            client = OpenAI(base_url="\(url)", api_key="\(key)")
+            client = OpenAI(base_url="\(url)", api_key="\(k)")
             reply = client.chat.completions.create(
                 model="\(m)",
                 messages=[{"role": "user", "content": "Hello"}],
@@ -213,7 +221,7 @@ struct ConnectView: View {
             return """
             import OpenAI from "openai";
 
-            const client = new OpenAI({ baseURL: "\(url)", apiKey: "\(key)" });
+            const client = new OpenAI({ baseURL: "\(url)", apiKey: "\(k)" });
             const reply = await client.chat.completions.create({
               model: "\(m)",
               messages: [{ role: "user", content: "Hello" }],
@@ -224,7 +232,7 @@ struct ConnectView: View {
             return """
             OPENAI_BASE_URL="\(url)"
             OPENAI_API_BASE="\(url)"
-            OPENAI_API_KEY="\(key)"
+            OPENAI_API_KEY="\(k)"
             OPENAI_MODEL="\(m)"
             """
         }

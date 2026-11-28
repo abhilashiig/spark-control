@@ -267,9 +267,14 @@ private struct GatewaySettingsView: View {
                     if !state.config.gateway.apiKey.isEmpty { CopyButton(text: state.config.gateway.apiKey) }
                 }
             } footer: {
-                Text(state.config.gateway.allowLAN && state.config.gateway.apiKey.isEmpty
-                     ? "Other devices can connect. Consider setting a key."
-                     : "Leave empty to accept any key.")
+                if !state.config.gateway.apiKey.isEmpty {
+                    Text("Requests must send this key.")
+                } else if state.config.gateway.allowLAN {
+                    Label("Anyone on your network can use the Spark. Set a key.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                } else {
+                    Text("Requests from this Mac need no key.")
+                }
             }
 
             Section("Behavior") {

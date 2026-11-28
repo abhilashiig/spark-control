@@ -5,6 +5,20 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Changed
+- Settings: with "Allow other devices to connect" on and no API key, the gateway section now warns plainly that anyone on your network can use the Spark. With LAN access off, it says local requests need no key.
+- Connect: "Allow" for other devices now asks first and says what it opens up.
+- Activity: the usage history keeps the newest 50,000 requests, so the app no longer reads an ever-growing file at launch.
+- While the Spark is offline, the app checks for it less often (up to once a minute); a network change on your Mac still checks right away.
+
+### Fixed
+- Gateway: `bearer` (any capitalisation) in the Authorization header is accepted. A client that stops reading a response is cut off after 2 hours instead of holding its connection forever.
+- Security: tool configs written by the Connect page keep their file permissions, and their `.spark-control.bak` copies (which hold the API key) are readable only by you.
+- Connect and model pages: code snippets stay valid when the API key contains quotes or backslashes.
+- Ollama: models whose names contain quotes or backslashes now start and stop.
+- Fixed crashes when a Hugging Face or Ollama model name isn't a valid URL.
+- Set Up Key Login reports an error instead of hanging when `ssh-keygen` can't run, and stuck SSH commands are force-stopped after their timeout.
+
 ## [1.15.2] - 2026-11-28
 
 ### Changed

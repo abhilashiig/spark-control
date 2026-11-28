@@ -394,10 +394,18 @@ enum Store {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     }
 
+    /// ponytail: trimmed to the newest records at launch only; a session's own appends stay until the next one.
+    static let usageLimit = 50_000
+
     static func loadUsage() -> [UsageRecord] {
         guard let text = try? String(contentsOf: usageURL, encoding: .utf8) else { return [] }
+        let lines = text.split(separator: "\n")
+        let kept = lines.suffix(usageLimit)
+        if kept.count < lines.count {
+            try? (kept.joined(separator: "\n") + "\n").write(to: usageURL, atomically: true, encoding: .utf8)
+        }
         let d = JSONDecoder()
-        return text.split(separator: "\n").compactMap { try? d.decode(UsageRecord.self, from: Data($0.utf8)) }
+        return kept.compactMap { try? d.decode(UsageRecord.self, from: Data($0.utf8)) }
     }
 
     static func append(_ r: UsageRecord) {

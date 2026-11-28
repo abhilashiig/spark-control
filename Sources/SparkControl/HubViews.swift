@@ -310,7 +310,7 @@ struct HuggingFaceView: View {
         if r.gated { facts.append(state.hf?.signedIn == true ? "Gated: accept its terms on huggingface.co first" : "Gated: sign in first") }
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Link(r.id, destination: URL(string: "https://huggingface.co/\(r.id)")!)
+                Link(r.id, destination: URL(string: "https://huggingface.co")!.appending(path: r.id))
                     .font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
                 Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(r.gated ? .orange : .secondary).lineLimit(1)
             }

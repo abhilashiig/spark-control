@@ -415,7 +415,8 @@ enum TapoP256 {
 enum TapoCrypto {
     static func randomBytes(_ count: Int) -> Data {
         var bytes = Data(count: count)
-        _ = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
+        let status = bytes.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, count, $0.baseAddress!) }
+        precondition(status == errSecSuccess, "SecRandomCopyBytes failed: \(status)") // zeros would be a fixed session secret
         return bytes
     }
 

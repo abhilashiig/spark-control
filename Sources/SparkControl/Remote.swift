@@ -44,6 +44,15 @@ enum SSH {
         try? p.run()
     }
 
+    /// SIGTERM after `timeout`, then SIGKILL if ssh ignores it: callers resume only from terminationHandler.
+    static func stop(_ p: Process, after timeout: TimeInterval) {
+        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            guard p.isRunning else { return }
+            p.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if p.isRunning { kill(p.processIdentifier, SIGKILL) } }
+        }
+    }
+
     static func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
     /// Wraps a command so your aliases and shell functions work, exactly as typed in a terminal.
@@ -82,7 +91,7 @@ enum SSH {
                 stdin.fileHandleForWriting.write(Data((input + "\n").utf8))
                 try? stdin.fileHandleForWriting.close()
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { if p.isRunning { p.terminate() } }
+            stop(p, after: timeout)
         }
     }
 }
@@ -108,7 +117,7 @@ extension SSH {
             let gen = Process()
             gen.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-keygen")
             gen.arguments = ["-q", "-t", "ed25519", "-N", "", "-f", ssh.appending(path: "id_ed25519").path]
-            try? gen.run()
+            guard (try? gen.run()) != nil else { return (false, "Couldn't run ssh-keygen to create a key in ~/.ssh.") }
             gen.waitUntilExit()
             pubURL = ssh.appending(path: "id_ed25519.pub")
         }
@@ -148,7 +157,7 @@ extension SSH {
             // ssh doesn't read its own stdin until after login, so the askpass child gets this line.
             input.fileHandleForWriting.write(Data((password + "\n").utf8))
             try? input.fileHandleForWriting.close()
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if p.isRunning { p.terminate() } }
+            stop(p, after: 30)
         }
         guard result.0 == 0 else {
             let text = result.1.trimmingCharacters(in: .whitespacesAndNewlines)

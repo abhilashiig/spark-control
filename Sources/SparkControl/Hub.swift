@@ -252,8 +252,11 @@ enum Ollama {
     /// load with an empty /api/generate. Stopping unloads the model and leaves the service up.
     static func commands(_ name: String, embedding: Bool) -> (start: String, stop: String) {
         let api = "http://localhost:\(defaultPort)/api"
+        let e = JSONEncoder()
+        e.outputFormatting = .withoutEscapingSlashes
+        let model = String(decoding: (try? e.encode(name)) ?? Data(), as: UTF8.self)
         func call(_ keep: Int) -> String {
-            let body = embedding ? #"{"model":"\#(name)","input":"x","keep_alive":\#(keep)}"# : #"{"model":"\#(name)","keep_alive":\#(keep)}"#
+            let body = embedding ? #"{"model":\#(model),"input":"x","keep_alive":\#(keep)}"# : #"{"model":\#(model),"keep_alive":\#(keep)}"#
             return "curl -sSf \(api)/\(embedding ? "embed" : "generate") -d \(SSH.quote(body)) >/dev/null"
         }
         let start = "curl -sf \(api)/version >/dev/null || sudo -n systemctl start ollama; "
@@ -331,7 +334,7 @@ enum Ollama {
         let tags = await withTaskGroup(of: (String, [Tag]).self) { group in
             for f in found {
                 group.addTask {
-                    let url = URL(string: "https://ollama.com/library/\(f.name)/tags")!
+                    let url = URL(string: "https://ollama.com/library")!.appending(path: f.name).appending(path: "tags")
                     return (f.name, await page(url).map(parseTags) ?? [])
                 }
             }

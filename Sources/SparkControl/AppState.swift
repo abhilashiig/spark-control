@@ -168,8 +168,9 @@ final class AppState {
         }
         Task {
             if tapoConfigured { await checkTapoReachable() }
+            var wait = 15
             while true {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: .seconds(wait))
                 if route == nil { await selectRoute() }
                 await refresh() // first: pullModels needs sshTarget, which is nil until refresh sees the Spark back
                 if Date().timeIntervalSince(lastPull) > 60 { await pullModels() }
@@ -179,6 +180,8 @@ final class AppState {
                 if hf?.downloads.contains(where: { $0.state == .running }) == true { await hfRefresh() }
                 if ollama?.pulls.contains(where: { $0.state == .running }) == true { await ollamaRefresh() }
                 if tf.models.values.contains(where: { $0.download == .running }) { await tfRefresh() }
+                // Back off while the Spark is away; a network change on this Mac still checks at once (networkChanged).
+                wait = offline ? min(wait * 2, 60) : 15
             }
         }
     }

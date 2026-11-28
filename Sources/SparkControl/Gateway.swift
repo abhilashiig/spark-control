@@ -123,13 +123,13 @@ final class Gateway: @unchecked Sendable {
         listener?.stateUpdateHandler = nil // its .cancelled would clear the error set below
         listener?.cancel()
         listener = nil
+        let state = state
         guard let p = UInt16(exactly: port).flatMap(NWEndpoint.Port.init(rawValue:)), port > 0 else {
             Task { @MainActor in state.gatewayError = "Port \(port) is out of range (1–65535)." }
             return
         }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        let state = state
         do {
             let l: NWListener
             if lan {

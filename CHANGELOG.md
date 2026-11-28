@@ -5,25 +5,15 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
-### Changed
-- Settings: with "Allow other devices to connect" on and no API key, the gateway section now warns plainly that anyone on your network can use the Spark. With LAN access off, it says local requests need no key.
-- Connect: "Allow" for other devices now asks first and says what it opens up.
-- Activity: the usage history keeps the newest 50,000 requests, so the app no longer reads an ever-growing file at launch.
-- While the Spark is offline, the app checks for it less often (up to once a minute); a network change on your Mac still checks right away.
-
-### Fixed
-- Gateway: `bearer` (any capitalisation) in the Authorization header is accepted. A client that stops reading a response is cut off after 2 hours instead of holding its connection forever.
-- Security: tool configs written by the Connect page, and their `.spark-control.bak` copies, hold the API key and are now readable only by you.
-- Connect and model pages: code snippets stay valid when the API key contains quotes or backslashes.
-- Ollama: models whose names contain quotes or backslashes now start and stop.
-- Fixed crashes when a Hugging Face or Ollama model name isn't a valid URL.
-- Set Up Key Login reports an error instead of hanging when `ssh-keygen` can't run, and stuck SSH commands are force-stopped after their timeout.
-
 ## [1.15.2] - 2026-11-28
 
 ### Changed
 - Gateway: with no API key set, requests from web pages in your browser are refused, so a website can't run models on your Spark through it. Set an API key to use the gateway from a browser app.
 - Gateway: the gateway's own API key is no longer passed on to the model server on the Spark.
+- Settings: with "Allow other devices to connect" on and no API key, the gateway section now warns plainly that anyone on your network can use the Spark. With LAN access off, it says local requests need no key.
+- Connect: "Allow" for other devices now asks first and says what it opens up.
+- Activity: the usage history keeps the newest 50,000 requests, so the app no longer reads an ever-growing file at launch.
+- While the Spark is offline, the app checks for it less often (up to once a minute); a network change on your Mac still checks right away.
 
 ### Fixed
 - Security: names read from the Spark (Hugging Face cache folders, Ollama model names) can no longer run commands when a download is started, cancelled or deleted.
@@ -33,6 +23,12 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - Smart plug: Power On now shows, and Shut Down is disabled, when the Spark is offline on a fixed Local or Tailscale connection. Changing the plug's email keeps its saved password, and waiting for the Spark to power down no longer re-authenticates with the plug every 5 seconds.
 - Wi-Fi: a failed scan after entering your password now says the Spark couldn't be reached instead of claiming the password was wrong.
 - Overview: the four charts and the four tiles at the top now keep their rows full as you resize the window: all four side by side when there's room, two per row when there isn't, one per row only when the window is very narrow. Previously the GPU temperature chart could be left sitting alone on a fourth row, and at the default window size the charts showed one per row.
+- Gateway: `bearer` (any capitalisation) in the Authorization header is accepted. A client that stops reading a response is cut off after 2 hours instead of holding its connection forever.
+- Security: tool configs written by the Connect page, and their `.spark-control.bak` copies, hold the API key and are now readable only by you.
+- Connect and model pages: code snippets stay valid when the API key contains quotes or backslashes.
+- Ollama: models whose names contain quotes or backslashes now start and stop.
+- Fixed crashes when a Hugging Face or Ollama model name isn't a valid URL.
+- Set Up Key Login reports an error instead of hanging when `ssh-keygen` can't run, and stuck SSH commands are force-stopped after their timeout.
 
 ## [1.15.1] - 2026-11-27
 

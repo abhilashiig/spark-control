@@ -5,6 +5,13 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Changed
+- TensorFold, vLLM and ComfyUI: installing, updating or removing an engine shows a progress bar and the current step instead of a raw log. It disappears when the job is done. If the job fails, the reason shows, and Show Log opens the full output.
+- TensorFold: the version line no longer shows which version the model list was tested with.
+
+### Fixed
+- Engines: one engine's install output no longer shows up on another engine's page or in the Hugging Face and Ollama sections.
+
 ## [1.15.2] - 2026-11-28
 
 ### Changed

@@ -80,6 +80,10 @@ final class AppState {
     /// TensorFold's newest stable release on GitHub, once checked.
     var tfLatest: String?
     var tfLog: [String] = []
+    /// Which page started the job in `tfLog`, so only that page shows it.
+    var tfLogOwner: String?
+    /// The last streamed script's exit code; nil while one runs.
+    var tfExit: Int32? = 0
     var tfSizes: [String: Int64] = [:]
     /// The Spark's Hugging Face cache and CLI, once read; the account its token belongs to.
     var hf: HF.Status? { didSet { notifyJobs(from: oldValue?.downloads, to: hf?.downloads) } }

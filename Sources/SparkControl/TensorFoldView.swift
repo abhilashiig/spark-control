@@ -5,12 +5,19 @@ import AppKit
 
 extension AppState {
     func tfRun(_ script: String, timeout: TimeInterval = 60, interactive: Bool = false,
-               stream: Bool = false, input: String? = nil) async -> (code: Int32, output: String)? {
+               stream: String? = nil, input: String? = nil) async -> (code: Int32, output: String)? {
         guard let target = sshTarget else { return nil }
         let cmd = interactive ? SSH.interactive(script) : "bash -c \(SSH.quote(script))"
         var onLine: (@Sendable (String) -> Void)?
-        if stream { onLine = { [weak self] line in self?.tfLogFromBackground(line) } }
-        return await SSH.run(target, cmd, timeout: timeout, input: input, onLine: onLine)
+        if let stream {
+            onLine = { [weak self] line in self?.tfLogFromBackground(line) }
+            tfLog = []
+            tfLogOwner = stream
+            tfExit = nil
+        }
+        let res = await SSH.run(target, cmd, timeout: timeout, input: input, onLine: onLine)
+        if stream != nil { tfExit = res.code }
+        return res
     }
 
     nonisolated func tfLogFromBackground(_ line: String) {
@@ -49,7 +56,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         event("Installing TensorFold \(v) on the Spark")
-        let res = await tfRun(TensorFold.installScript(v), timeout: 900, stream: true)
+        let res = await tfRun(TensorFold.installScript(v), timeout: 900, stream: "TensorFold")
         event(res?.code == 0 ? "TensorFold \(v) installed" + (runningRecipes.contains { $0.tensorfold != nil } ? "; running models switch to it when restarted" : "")
                              : "TensorFold \(v) install failed (" + (res?.code == 255 ? "the SSH connection to the Spark dropped" : "exit \(res?.code ?? -1)") + "); the installed version is unchanged")
         await tfRefresh()
@@ -60,7 +67,7 @@ extension AppState {
         tfBusy = true
         tfLog = []
         defer { tfBusy = false }
-        let res = await tfRun(TensorFold.jpegScript, timeout: 300, stream: true)
+        let res = await tfRun(TensorFold.jpegScript, timeout: 300, stream: "TensorFold")
         event(res?.code == 0 ? "Added JPEG support to TensorFold; restart image models to use it" : "Adding JPEG support to TensorFold failed")
         await tfRefresh()
     }
@@ -70,7 +77,7 @@ extension AppState {
         tfBusy = true
         tfLog = []
         defer { tfBusy = false }
-        let res = await tfRun(TensorFold.rollbackScript, timeout: 60, stream: true)
+        let res = await tfRun(TensorFold.rollbackScript, timeout: 60, stream: "TensorFold")
         event(res?.code == 0 ? "Switched TensorFold back to \(tf.previous ?? "the previous version")" : "Switching TensorFold back failed")
         await tfRefresh()
     }
@@ -88,7 +95,7 @@ extension AppState {
         await tfStopIfServing(Set(TensorFold.catalog.map(\.id)))
         let models = deleteModels ? TensorFold.catalog.filter { downloadedByApp(.tf($0)) } : []
         event("Removing TensorFold from the Spark" + (deleteModels ? " with its downloaded models" : ""))
-        let res = await tfRun(TensorFold.uninstallScript(models: models), timeout: 300, stream: true)
+        let res = await tfRun(TensorFold.uninstallScript(models: models), timeout: 300, stream: "TensorFold")
         if res?.code == 0 {
             config.recipes.removeAll { $0.tensorfold != nil }
             event("TensorFold removed")
@@ -183,7 +190,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         event("Pulling vLLM \(VLLM.version) on the Spark")
-        let res = await tfRun(VLLM.pullScript, timeout: 3600, stream: true)
+        let res = await tfRun(VLLM.pullScript, timeout: 3600, stream: "vLLM")
         event(res?.code == 0 ? "vLLM \(VLLM.version) installed" : "vLLM install failed")
         await tfRefresh()
     }
@@ -194,7 +201,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         await tfStopIfServing(Set(VLLM.catalog.map(\.key)))
-        let res = await tfRun(VLLM.removeScript, timeout: 300, stream: true)
+        let res = await tfRun(VLLM.removeScript, timeout: 300, stream: "vLLM")
         event(res?.code == 0 ? "vLLM removed" : "Removing vLLM failed")
         await tfRefresh()
     }
@@ -205,7 +212,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         event("Installing ComfyUI \(ComfyUI.version) on the Spark")
-        let res = await tfRun(ComfyUI.installScript, timeout: 3600, stream: true)
+        let res = await tfRun(ComfyUI.installScript, timeout: 3600, stream: "ComfyUI")
         event(res?.code == 0 ? "ComfyUI \(ComfyUI.version) installed" : "ComfyUI install failed")
         await tfRefresh()
     }
@@ -216,7 +223,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         comfyCloseTunnel()
-        let res = await tfRun(ComfyUI.removeScript, timeout: 300, stream: true)
+        let res = await tfRun(ComfyUI.removeScript, timeout: 300, stream: "ComfyUI")
         event(res?.code == 0 ? "ComfyUI removed" : "Removing ComfyUI failed")
         await tfRefresh()
     }
@@ -244,7 +251,7 @@ extension AppState {
                 event("⚠︎ " + notice!)
             }
             event("Starting ComfyUI")
-            let res = await tfRun(ComfyUI.startScript, timeout: 200, stream: true)
+            let res = await tfRun(ComfyUI.startScript, timeout: 200, stream: "ComfyUI")
             await tfRefresh()
             guard res?.code == 0 else {
                 event("ComfyUI didn't start")
@@ -602,7 +609,7 @@ private struct EngineRow: View {
         if state.route == nil { return "Spark unreachable" }
         switch state.tf.engine {
         case .none: return "v\(state.tfTarget) · Not installed · No sudo"
-        case .managed(let v): return "v\(v) · installed by Spark Control · catalog from \(TensorFold.version)"
+        case .managed(let v): return "v\(v) · installed by Spark Control"
         case .user(let path, let v): return (v.isEmpty ? "" : "\(v)  ·  ") + path
         }
     }
@@ -924,13 +931,55 @@ struct EngineHero<Actions: View, Log: View>: View {
             Group { log }
                 .font(.system(size: 12)).foregroundStyle(Color.text2)
                 .fixedSize(horizontal: false, vertical: true)
-            if !state.tfLog.isEmpty {
-                LogBox(lines: state.tfLog)
-                    .padding(12)
-                    .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: .corner(10), style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: .corner(10), style: .continuous).strokeBorder(Color.cardBorder))
-            }
+            JobProgress(owner: title)
         }
+    }
+}
+
+/// A streamed script's progress: a bar and its latest `›` step while it runs, the reason and its log if it fails.
+/// Hidden once it succeeds; the version line shows the result.
+private struct JobProgress: View {
+    @Environment(AppState.self) private var state
+    let owner: String
+    @State private var showLog = false
+
+    var body: some View {
+        let failed = (state.tfExit ?? 0) != 0
+        if state.tfLogOwner == owner, !state.tfLog.isEmpty, state.tfExit == nil || failed {
+            VStack(alignment: .leading, spacing: 8) {
+                if failed {
+                    Capsule().fill(Color.danger).frame(height: 4)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+                HStack {
+                    Text(label(failed)).font(.system(size: 12)).foregroundStyle(failed ? Color.danger : Color.text2)
+                        .lineLimit(2).textSelection(.enabled)
+                    Spacer()
+                    if failed {
+                        Button(showLog ? "Hide Log" : "Show Log") { showLog.toggle() }
+                            .buttonStyle(.link).font(.system(size: 12))
+                    }
+                }
+                if failed && showLog {
+                    LogBox(lines: state.tfLog)
+                        .padding(12)
+                        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: .corner(10), style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: .corner(10), style: .continuous).strokeBorder(Color.cardBorder))
+                }
+            }
+            .onChange(of: state.tfExit) { if state.tfExit == nil { showLog = false } }
+        }
+    }
+
+    private func label(_ failed: Bool) -> String {
+        func last(_ mark: String) -> String? {
+            state.tfLog.last { $0.hasPrefix(mark) }.map { String($0.dropFirst(mark.count)) }
+        }
+        let step = last("› ")
+        guard failed else { return step ?? "Starting…" }
+        if state.tfExit == 255 { return "The SSH connection to the Spark dropped" }
+        return last("✗ ") ?? step.map { "Failed: \($0)" } ?? "Failed"
     }
 }
 

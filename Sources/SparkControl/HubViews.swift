@@ -20,7 +20,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         event("Installing the Hugging Face CLI on the Spark")
-        let res = await tfRun(HF.installScript, timeout: 900, stream: true)
+        let res = await tfRun(HF.installScript, timeout: 900, stream: "HF")
         event(res?.code == 0 ? "Hugging Face CLI installed" : "Installing the Hugging Face CLI failed")
         await hfRefresh()
     }
@@ -117,7 +117,7 @@ extension AppState {
         defer { tfBusy = false }
         event("Installing Ollama on the Spark")
         let cmd = (password == nil ? "sudo -n " : "sudo -S -p '' ") + Ollama.installCommand
-        let res = await tfRun(cmd, timeout: 1800, stream: true, input: password)
+        let res = await tfRun(cmd, timeout: 1800, stream: "Ollama", input: password)
         await ollamaRefresh()
         if res?.code == 0 {
             event("Ollama installed")
@@ -187,7 +187,7 @@ struct HuggingFaceView: View {
                     }
                 }
                 .padding(.vertical, 2)
-                if !state.tfLog.isEmpty { LogBox(lines: state.tfLog) }
+                if state.tfLogOwner == "HF", !state.tfLog.isEmpty { LogBox(lines: state.tfLog) }
                 HStack(spacing: 12) {
                     IconTile(symbol: "person.crop.circle.fill", tint: .blue, size: 40)
                     VStack(alignment: .leading, spacing: 3) {
@@ -445,7 +445,7 @@ struct DiscoveredView: View {
         Form {
             Section {
                 engineRow
-                if !state.tfLog.isEmpty { LogBox(lines: state.tfLog) }
+                if state.tfLogOwner == "Ollama", !state.tfLog.isEmpty { LogBox(lines: state.tfLog) }
             } header: {
                 Text("Engine")
             }

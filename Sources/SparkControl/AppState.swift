@@ -1208,6 +1208,7 @@ final class AppState {
                                   ttft: ttft, decodeTime: decodeTime)
             usage.append(rec)
             Store.append(rec)
+            if usage.count > Store.usageLimit + 1000 { usage = Store.loadUsage() } // trims the file too
         }
     }
 

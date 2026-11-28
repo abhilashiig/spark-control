@@ -195,7 +195,7 @@ struct ConnectView: View {
     private var codeText: String {
         let url = baseURL, m = model?.apiID ?? "MODEL"
         let auth = keySet ? "\n  -H \(SSH.quote("Authorization: Bearer \(key)")) \\" : ""
-        let k = key.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let k = String(decoding: (try? JSONEncoder().encode(key)) ?? Data(), as: UTF8.self) // a valid Python and JS literal
         switch snippet {
         case .curl:
             return """
@@ -210,7 +210,7 @@ struct ConnectView: View {
             return """
             from openai import OpenAI
 
-            client = OpenAI(base_url="\(url)", api_key="\(k)")
+            client = OpenAI(base_url="\(url)", api_key=\(k))
             reply = client.chat.completions.create(
                 model="\(m)",
                 messages=[{"role": "user", "content": "Hello"}],
@@ -221,7 +221,7 @@ struct ConnectView: View {
             return """
             import OpenAI from "openai";
 
-            const client = new OpenAI({ baseURL: "\(url)", apiKey: "\(k)" });
+            const client = new OpenAI({ baseURL: "\(url)", apiKey: \(k) });
             const reply = await client.chat.completions.create({
               model: "\(m)",
               messages: [{ role: "user", content: "Hello" }],
@@ -232,7 +232,7 @@ struct ConnectView: View {
             return """
             OPENAI_BASE_URL="\(url)"
             OPENAI_API_BASE="\(url)"
-            OPENAI_API_KEY="\(k)"
+            OPENAI_API_KEY=\(SSH.quote(key))
             OPENAI_MODEL="\(m)"
             """
         }

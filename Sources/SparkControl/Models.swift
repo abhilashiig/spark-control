@@ -394,7 +394,7 @@ enum Store {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
     }
 
-    /// ponytail: trimmed to the newest records at launch only; a session's own appends stay until the next one.
+    /// The newest records kept; `AppState` reloads (and so trims) once a running session gets 1,000 past it.
     static let usageLimit = 50_000
 
     static func loadUsage() -> [UsageRecord] {

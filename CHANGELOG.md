@@ -13,7 +13,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Fixed
 - Gateway: `bearer` (any capitalisation) in the Authorization header is accepted. A client that stops reading a response is cut off after 2 hours instead of holding its connection forever.
-- Security: tool configs written by the Connect page keep their file permissions, and their `.spark-control.bak` copies (which hold the API key) are readable only by you.
+- Security: tool configs written by the Connect page, and their `.spark-control.bak` copies, hold the API key and are now readable only by you.
 - Connect and model pages: code snippets stay valid when the API key contains quotes or backslashes.
 - Ollama: models whose names contain quotes or backslashes now start and stop.
 - Fixed crashes when a Hugging Face or Ollama model name isn't a valid URL.

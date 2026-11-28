@@ -195,7 +195,9 @@ struct ConnectView: View {
     private var codeText: String {
         let url = baseURL, m = model?.apiID ?? "MODEL"
         let auth = keySet ? "\n  -H \(SSH.quote("Authorization: Bearer \(key)")) \\" : ""
-        let k = String(decoding: (try? JSONEncoder().encode(key)) ?? Data(), as: UTF8.self) // a valid Python and JS literal
+        let e = JSONEncoder()
+        e.outputFormatting = .withoutEscapingSlashes // Python keeps "\/" as two characters
+        let k = String(decoding: (try? e.encode(key)) ?? Data(), as: UTF8.self) // a valid Python and JS literal
         switch snippet {
         case .curl:
             return """

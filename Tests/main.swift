@@ -993,25 +993,15 @@ do {
                         [id.uuidString, Date.now.timeIntervalSince1970 - Double(100 * (i + 1)), 60 << 20])
         }
     }
-    for _ in 0..<64 { // crosses the every-64-writes sweep
-        Store.insertRequest(RequestEntry(method: "POST", path: "/", model: "m", client: "", userAgent: "", thinking: nil),
-                            body: Data("{}".utf8))
-    }
+    Store.insertRequest(RequestEntry(method: "POST", path: "/", model: "m", client: "", userAgent: "", thinking: nil),
+                        body: Data("{}".utf8))
+    Database.shared.pruneRequests() // directly: the every-64-writes timer depends on what earlier sections inserted
     Database.shared.flush()
     check(Store.requestBody(big[0]) == "x" && Store.requestBody(big[1]) == "x" && Store.requestBody(big[2]) == nil,
           "retention drops the bodies past the byte budget")
-    check(Database.shared.scalar("SELECT COUNT(*) FROM requests") as? Int == 67, "retention keeps the stats of pruned bodies")
-    check(Database.shared.scalar("SELECT MAX(body_size) FROM requests WHERE body = '{}'") as? Int == 2,
+    check(Database.shared.scalar("SELECT COUNT(*) FROM requests") as? Int == 4, "retention keeps the stats of pruned bodies")
+    check(Database.shared.scalar("SELECT body_size FROM requests WHERE body = '{}'") as? Int == 2,
           "a request's body size is stored in bytes on insert")
-
-    // A database from before body_size gets the column, backfilled, on open.
-    Database.shared.transaction { tx in
-        tx.writeNow("DROP INDEX requests_body_size")
-        tx.writeNow("ALTER TABLE requests DROP COLUMN body_size")
-    }
-    Database.reopen()
-    check(Database.shared.scalar("SELECT body_size FROM requests WHERE id = ?", [big[0].uuidString]) as? Int == 1,
-          "an older database gains body_size, backfilled from its bodies")
 
     // Text is bound and read by byte count, so an embedded NUL can't truncate it.
     Database.shared.kvSetLater("nul-check", "a\u{0}b")

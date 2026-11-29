@@ -64,7 +64,8 @@ final class ChatStore {
         if let selection { ensureLoaded(selection) } // observers don't fire for init assignments
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                if self?.saveTask != nil { self?.flush() }
+                // Also when only dirty: a rolled-back write is marked dirty with no save scheduled to retry it.
+                if self?.saveTask != nil || self?.contentDirty.isEmpty == false { self?.flush() }
                 Database.shared.flush() // saves are queued, not awaited: let them land before the process goes
             }
         }
@@ -151,7 +152,9 @@ final class ChatStore {
         loading.subtract(ids)
         contentDirty.subtract(ids)
         Thumbnails.cache = [:]
-        Database.shared.transactionLater { Store.deleteChats(ids, tx: $0) }
+        Database.shared.transactionLater({ Store.deleteChats(ids, tx: $0) }) { ok in
+            if !ok { NSLog("Spark Control: deleting \(ids.count) chat(s) failed; they may reappear on next launch") }
+        }
         if let s = selection, ids.contains(s) { selection = chats.first?.id }
         save() // the surviving chats' positions change
     }

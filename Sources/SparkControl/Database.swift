@@ -59,6 +59,7 @@ final class Database {
             ttft REAL, decode_time REAL, error TEXT, body_size INTEGER NOT NULL DEFAULT 0, body TEXT,
             usage_only INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS requests_date ON requests(date DESC);
+        CREATE INDEX IF NOT EXISTS requests_body_size ON requests(date DESC, body_size) WHERE body_size > 0;
         CREATE TABLE IF NOT EXISTS chats(
             id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'New Chat', model TEXT NOT NULL DEFAULT '',
             profile TEXT, system TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, effort TEXT, pos INTEGER NOT NULL DEFAULT 0);
@@ -70,18 +71,6 @@ final class Database {
             id TEXT PRIMARY KEY, message_id TEXT NOT NULL, name TEXT NOT NULL,
             kind TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
-        """)
-        // Databases from before body_size: ALTER appends the column after body, so the prune reads it from
-        // the covering index below, never from the row (reaching a column past a 1 MB body walks its pages).
-        if queryNow("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'body_size'").isEmpty {
-            exec("""
-            ALTER TABLE requests ADD COLUMN body_size INTEGER NOT NULL DEFAULT 0;
-            UPDATE requests SET body_size = LENGTH(CAST(body AS BLOB)) WHERE body IS NOT NULL;
-            """)
-        }
-        exec("""
-        DROP INDEX IF EXISTS requests_body;
-        CREATE INDEX IF NOT EXISTS requests_body_size ON requests(date DESC, body_size) WHERE body_size > 0;
         """)
         Store.migrateJSONFiles(self)
         // "In progress" rows left by a previous session can't be running; say so instead of spinning.
@@ -145,26 +134,34 @@ final class Database {
     func flush() { queue.sync {} }
 
     /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals. The body sweep filters on `body_size > 0`, not
-    /// `body IS NOT NULL`, so it reads only the covering `requests_body_size` index, never a row or a body.
+    /// before their stats so history keeps its totals. The body sweep finds its candidates through the
+    /// covering `requests_body_size` index (filtering on `body_size > 0`, not `body IS NOT NULL`), so
+    /// it touches no row or body except the ones it prunes.
     func pruneRequestsSoon() {
         queue.async {
             self.writesSincePrune += 1
             guard self.writesSincePrune >= 64 else { return }
-            self.writesSincePrune = 0
-            // Stats: the newest 50,000 requests are kept.
-            self.execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
-            // Bodies: the newest 2,000, within a 128 MB byte budget. The inner SELECT applies the LIMIT first
-            // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows.
-            self.execWrite("""
-            UPDATE requests SET body = NULL, body_size = 0 WHERE body_size > 0 AND (
-                date < (SELECT date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 1 OFFSET 2000)
-                OR rowid IN (SELECT rowid FROM (
-                    SELECT rowid, SUM(body_size) OVER (ORDER BY date DESC) AS kept FROM (
-                        SELECT rowid, body_size, date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 2000))
-                    WHERE kept > 128 * 1024 * 1024));
-            """, [])
+            self.pruneNow()
         }
+    }
+
+    /// The sweep without the every-64-writes gate; the self-check uses it so retention is tested deterministically.
+    func pruneRequests() { queue.async { self.pruneNow() } }
+
+    private func pruneNow() {
+        writesSincePrune = 0
+        // Stats: the newest 50,000 requests are kept.
+        execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
+        // Bodies: the newest 2,000, within a 128 MB byte budget. The inner SELECT applies the LIMIT first
+        // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows.
+        execWrite("""
+        UPDATE requests SET body = NULL, body_size = 0 WHERE body_size > 0 AND (
+            date < (SELECT date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 1 OFFSET 2000)
+            OR rowid IN (SELECT rowid FROM (
+                SELECT rowid, SUM(body_size) OVER (ORDER BY date DESC) AS kept FROM (
+                    SELECT rowid, body_size, date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 2000))
+                WHERE kept > 128 * 1024 * 1024));
+        """, [])
     }
 
     // MARK: Key/value

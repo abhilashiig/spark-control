@@ -318,6 +318,11 @@ private struct RequestDetail: View {
     @State private var tab = Tab.request
     @State private var copied = false
     @State private var expanded: Set<Int> = []
+    /// Read from the database when the panel opens; bodies are never kept in the list itself.
+    /// `bodyRead` separates "still reading" from "retention dropped it" so the panel never claims
+    /// the former, and Copy as cURL never copies a bodiless command.
+    @State private var loadedBody: String?
+    @State private var bodyRead = false
 
     enum Tab: String, CaseIterable { case request = "Request", json = "JSON", response = "Response", headers = "Headers" }
 
@@ -367,7 +372,14 @@ private struct RequestDetail: View {
                 }
             }
         }
-        .onChange(of: entry.id) { expanded = [] }
+        .onChange(of: entry.id) { expanded = []; loadedBody = nil; bodyRead = false } // never show the previous request's body while reading
+        .task(id: entry.id) {
+            let id = entry.id
+            let body = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
+            guard !Task.isCancelled else { return } // a newer selection already replaced the panel
+            loadedBody = body
+            bodyRead = true
+        }
     }
 
     private var timing: some View {
@@ -447,16 +459,17 @@ private struct RequestDetail: View {
                     Spacer(minLength: 8)
                     Button(copied ? "Copied" : "Copy as cURL") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(curl(e), forType: .string)
+                        NSPasteboard.general.setString(curl(e, body: loadedBody ?? ""), forType: .string)
                         copied = true
                         Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.link)
+                    .disabled(!bodyRead) // until the read lands, there is no body to copy
                 }
                 .font(.system(size: 12))
             }
-            let obj = (try? JSONSerialization.jsonObject(with: Data(e.forwarded.utf8))) as? [String: Any]
+            let obj = bodyRead ? (try? JSONSerialization.jsonObject(with: Data((loadedBody ?? "").utf8))) as? [String: Any] : nil
             let messages = obj.map(Transform.messages) ?? []
             if tab == .request, let obj, !messages.isEmpty {
                 conversation(obj, messages)
@@ -535,9 +548,11 @@ private struct RequestDetail: View {
     private func text(_ e: RequestEntry, _ tab: Tab) -> String {
         switch tab {
         case .request, .json:
-            if e.forwarded.isEmpty && e.method != "GET" { return "(not kept, older requests drop their body to save memory)" }
-            let cut = e.forwarded.utf8.count >= (1 << 20) - 3  // kept bodies stop at 1 MB
-            return (cut ? "(over 1 MB, only the first 1 MB was kept)\n\n" : "") + Self.pretty(e.forwarded)
+            guard bodyRead else { return "(reading…)" }
+            let body: String? = loadedBody ?? (e.method == "GET" ? "" : nil)
+            guard let body else { return "(not kept, older requests drop their body to save disk)" }
+            let cut = body.utf8.count >= (1 << 20) - 3 // kept bodies stop at 1 MB
+            return (cut ? "(over 1 MB, only the first 1 MB was kept)\n\n" : "") + Self.pretty(body)
         case .response:
             // Only the outcome is kept, not the reply body.
             var lines = ["status: \(e.status == 0 ? "in progress" : String(e.status))"]
@@ -553,9 +568,9 @@ private struct RequestDetail: View {
         }
     }
 
-    private func curl(_ e: RequestEntry) -> String {
+    private func curl(_ e: RequestEntry, body: String) -> String {
         // The forwarded body names the backend model; the gateway only knows the API name.
-        var json = e.forwarded
+        var json = body
         if var obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any], obj["model"] != nil {
             obj["model"] = e.model
             if let data = try? JSONSerialization.data(withJSONObject: obj) { json = String(decoding: data, as: UTF8.self) }
@@ -677,6 +692,10 @@ struct UsageView: View {
     @Environment(AppState.self) private var state
     @State private var period = Period.day
     @State private var confirmReset = false
+    /// Read from the database for the chosen period; the app never keeps the whole history in memory.
+    @State private var records: [UsageRecord] = []
+    /// The pending debounced reload; one quiet moment's requests trigger a single read, not one each.
+    @State private var reloadTask: Task<Void, Never>?
 
     enum Period: String, CaseIterable, Identifiable {
         case fourHours = "4h", day = "24h", week = "Week", month = "Month", year = "Year", all = "All"
@@ -749,7 +768,6 @@ struct UsageView: View {
     }
 
     var body: some View {
-        let records = state.usage.filter { $0.date >= period.since }
         let rows = Dictionary(grouping: records, by: \.model)
             .map { Stats(model: $0.key, $0.value) }
             .sorted { ($0.cost, $0.requests) > ($1.cost, $1.requests) }
@@ -784,14 +802,38 @@ struct UsageView: View {
             }
         }
         .background(Color.pageBackground)
+        .task(id: period) {
+            reloadTask?.cancel()
+            await reload()
+        }
+        .onChange(of: state.requestVersion) { reloadSoon() }
+        .onDisappear { reloadTask?.cancel() }
         .confirmationDialog("Reset all usage history?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) { state.resetUsage() }
+            Button("Reset", role: .destructive) { state.resetUsage(); records = [] }
         } message: {
-            Text("Deletes the usage history on this Mac.")
+            Text("Deletes the request and usage history on this Mac.")
         }
     }
 
     static func tps(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 100 ? 1 : 0))) + " tok/s" }
+
+    /// Re-read the page's window from the database, off the main thread. Always a full read of the
+    /// period, so late-finishing requests appear, reset empties the page, and rows age out of a short
+    /// window on their own — the three things an incremental cursor got wrong.
+    private func reload() async {
+        let since = period.since
+        records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+    }
+
+    /// Reload a beat after activity settles, so a burst of finished requests costs one read, not one each.
+    private func reloadSoon() {
+        reloadTask?.cancel()
+        reloadTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            await reload()
+        }
+    }
     static func secs(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 10 ? 2 : 1))) + "s" }
     static func percent(_ v: Double) -> String { v.formatted(.percent.precision(.fractionLength(1))) }
 
@@ -1010,9 +1052,9 @@ struct UsageView: View {
                 Text("Clears all counters and history. This can’t be undone.").font(.system(size: 12)).foregroundStyle(Color.text3)
             }
             Spacer()
+            // Never disabled by `records`: they only cover the chosen period, and older history may still exist.
             Button("Reset…") { confirmReset = true }
                 .buttonStyle(PillButtonStyle(tint: .danger))
-                .disabled(state.usage.isEmpty)
         }
         .padding(16)
         .background(Color.danger.opacity(0.04), in: RoundedRectangle(cornerRadius: .corner(14), style: .continuous))

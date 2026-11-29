@@ -157,7 +157,7 @@ print(reply.choices[0].message.content)
   (your password is used once and never stored).
 - **Costs are estimates** from the prices you set. Nothing is billed.
 
-Settings, chats and usage history live in `~/Library/Application Support/Spark Control/`.
+Settings, chats and usage history live in one SQLite database in `~/Library/Application Support/Spark Control/`.
 
 ## Build from source
 

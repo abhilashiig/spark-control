@@ -4,41 +4,6 @@ import UniformTypeIdentifiers
 
 // MARK: Model
 
-struct ChatAttachment: Codable, Identifiable, Hashable {
-    enum Kind: String, Codable { case image, text }
-    var id = UUID()
-    var name: String
-    var kind: Kind
-    var mime = "text/plain"
-    /// Base64 JPEG for images, the extracted text otherwise.
-    var payload: String
-}
-
-struct ChatMessage: Codable, Identifiable {
-    var id = UUID()
-    var role: String
-    var content = ""
-    var reasoning = ""
-    var attachments: [ChatAttachment] = []
-    var stats: String?
-    var error: String?
-    /// Replies only: what the request used, for the chat's stats.
-    var usage: UsageRecord?
-}
-
-struct Chat: Codable, Identifiable {
-    var id = UUID()
-    var title = "New Chat"
-    var model = ""
-    var profile: UUID?
-    /// Extra instructions for this chat, sent after the profile's prompt.
-    var system = ""
-    var messages: [ChatMessage] = []
-    var updated = Date()
-    /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
-    var effort: String?
-}
-
 /// How long a reasoning model thinks before answering. Built on what the Spark's Qwen servers honour:
 /// enable_thinking turns thinking off, and vLLM's thinking_token_budget caps it (reasoning_effort is ignored).
 enum ThinkingEffort: String, CaseIterable, Identifiable {
@@ -67,17 +32,25 @@ enum ThinkingEffort: String, CaseIterable, Identifiable {
     }
 }
 
-/// Chats live in chats.json next to the config. They go through the local gateway, so model
-/// switching, parameter rules, usage and speed stats all apply exactly as for any other client.
+/// Chats live in the app's SQLite database: one row per chat, one per message, attachments as raw
+/// blobs. They go through the local gateway, so model switching, parameter rules, usage and speed
+/// stats all apply exactly as for any other client.
 @MainActor @Observable
 final class ChatStore {
     var chats: [Chat]
-    var selection: UUID?
+    var selection: UUID? {
+        didSet { if let selection, selection != oldValue { ensureLoaded(selection) } }
+    }
     /// Chats with a request in flight; several at once.
     var streaming: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    static let url = Store.dir.appending(path: "chats.json")
+    /// Chats whose messages are in memory; the list itself only carries metadata until a chat opens.
+    @ObservationIgnored private var loaded: Set<UUID> = []
+    /// Chats whose first open is reading messages in the background; opening never blocks the UI.
+    @ObservationIgnored private var loading: Set<UUID> = []
+    /// Chats whose messages changed since the last flush; metadata always saves with the list.
+    @ObservationIgnored private var contentDirty: Set<UUID> = []
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 900 // model switches and long prefills can take minutes
@@ -86,15 +59,51 @@ final class ChatStore {
     }()
 
     init() {
-        // ponytail: one JSON file with images inline; fine for personal use, move attachments to files if it grows large.
-        chats = (try? JSONDecoder().decode([Chat].self, from: Data(contentsOf: Self.url))) ?? []
+        chats = Store.chatMetadatas() // opens the database, which imports any chats.json first
         selection = chats.first?.id
+        if let selection { ensureLoaded(selection) } // observers don't fire for init assignments
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.saveTask != nil { self?.flush() } }
+            MainActor.assumeIsolated {
+                // Also when only dirty: a rolled-back write is marked dirty with no save scheduled to retry it.
+                if self?.saveTask != nil || self?.contentDirty.isEmpty == false { self?.flush() }
+                Database.shared.flush() // saves are queued, not awaited: let them land before the process goes
+            }
         }
     }
 
-    /// Debounced: the chat-instructions editor saves per keystroke, and chats.json carries every attachment inline.
+    /// Loads a chat's messages and attachments on first open, off the main thread — a chat can carry
+    /// dozens of multi-megabyte images, and base64-reading them must not freeze the click. Returns true
+    /// once they are in memory; false (while the read lands) tells send/resend to wait for a second try.
+    @discardableResult
+    func ensureLoaded(_ id: UUID) -> Bool {
+        guard index(id) != nil else { return false }
+        if loaded.contains(id) { return true }
+        guard !loading.contains(id) else { return false }
+        loading.insert(id)
+        Task { [weak self] in
+            let messages = await Task.detached(priority: .userInitiated) { Store.chatMessages(id) }.value
+            guard let self else { return }
+            self.loading.remove(id)
+            if self.loaded.contains(id) { return } // a send took the synchronous read; its result stands
+            guard let i = self.index(id) else { return } // the chat was deleted while reading
+            self.loaded.insert(id)
+            self.chats[i].messages = messages
+        }
+        return false
+    }
+
+    /// Sends and resumes act on the open chat's messages, so they must not race the background read.
+    /// If it hasn't landed yet, read synchronously here (a click-and-send within a few ms, so rare).
+    private func ensureReady(_ id: UUID) -> Bool {
+        if ensureLoaded(id) { return true }
+        guard !loaded.contains(id), let i = index(id) else { return loaded.contains(id) }
+        loading.remove(id)
+        loaded.insert(id)
+        chats[i].messages = Store.chatMessages(id)
+        return true
+    }
+
+    /// Debounced: the chat-instructions editor saves per keystroke, so writes wait for a quiet moment.
     func save() {
         saveTask?.cancel()
         saveTask = Task { try? await Task.sleep(for: .milliseconds(500)); if !Task.isCancelled { flush() } }
@@ -103,7 +112,23 @@ final class ChatStore {
     func flush() {
         saveTask?.cancel()
         saveTask = nil
-        try? JSONEncoder().encode(chats).write(to: Self.url, options: .atomic)
+        // Metadata (title, order, settings) for every chat; message rows only for the ones that changed.
+        // Queued, never awaited: a save (with fsyncs) must not stall the UI. The closures get value
+        // snapshots, since they run on the database queue, not the main actor.
+        let rows = chats.enumerated().map { (pos: $0.offset, chat: $0.element) }
+        let dirty = chats.filter { contentDirty.contains($0.id) && loaded.contains($0.id) }
+        contentDirty.subtract(dirty.map(\.id))
+        Database.shared.transactionLater { tx in
+            for row in rows { Store.writeChat(row.chat, pos: row.pos, tx: tx) }
+        }
+        for c in dirty {
+            Database.shared.transactionLater({ Store.writeChatMessages(c, tx: $0) }) { [weak self] ok in
+                guard !ok else { return }
+                NSLog("Spark Control: saving chat \(c.id) failed; it retries with the next save")
+                // A rolled-back write goes back to dirty so a later save retries it (unless the chat is gone).
+                Task { @MainActor in if self?.loaded.contains(c.id) == true { self?.contentDirty.insert(c.id) } }
+            }
+        }
     }
     func index(_ id: UUID) -> Int? { chats.firstIndex { $0.id == id } }
 
@@ -113,18 +138,25 @@ final class ChatStore {
         let profile = chats.first?.profile.flatMap { p in profiles.contains { $0.id == p } ? p : nil } ?? profiles.first?.id
         let c = Chat(model: model, profile: profile)
         chats.insert(c, at: 0)
+        loaded.insert(c.id) // a fresh chat has no history to read
         selection = c.id
         save()
         return c.id
     }
 
-    /// Attachments are stored inline in chats.json, so removing a chat removes its uploads too.
+    /// Attachments hang off their message, which hangs off the chat, so removing a chat removes its uploads too.
     func delete(_ ids: Set<UUID>) {
         for id in ids { stop(id) }
         chats.removeAll { ids.contains($0.id) }
+        loaded.subtract(ids)
+        loading.subtract(ids)
+        contentDirty.subtract(ids)
         Thumbnails.cache = [:]
+        Database.shared.transactionLater({ Store.deleteChats(ids, tx: $0) }) { ok in
+            if !ok { NSLog("Spark Control: deleting \(ids.count) chat(s) failed; they may reappear on next launch") }
+        }
         if let s = selection, ids.contains(s) { selection = chats.first?.id }
-        save()
+        save() // the surviving chats' positions change
     }
 
     func update(_ id: UUID, _ change: (inout Chat) -> Void) {
@@ -138,7 +170,7 @@ final class ChatStore {
 
     /// Replaces a sent message and everything after it, then sends the new text with its original attachments.
     func resend(_ messageID: UUID, text: String, chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard !streaming.contains(chatID), let i = index(chatID),
+        guard !streaming.contains(chatID), ensureReady(chatID), let i = index(chatID),
               let m = chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
         let attachments = chats[i].messages[m].attachments
         chats[i].messages.removeSubrange(m...)
@@ -146,7 +178,7 @@ final class ChatStore {
     }
 
     func send(_ text: String, attachments: [ChatAttachment], chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard let i = index(chatID), !streaming.contains(chatID) else { return }
+        guard let i = index(chatID), ensureReady(chatID), !streaming.contains(chatID) else { return }
         chats[i].messages.append(ChatMessage(role: "user", content: text, attachments: attachments))
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsTitle = chats[i].title == "New Chat"
@@ -159,6 +191,7 @@ final class ChatStore {
         chats[i].updated = .now
         let moved = chats.remove(at: i)
         chats.insert(moved, at: 0)
+        contentDirty.insert(chatID)
         save()
         streaming.insert(chatID)
         if needsTitle && !question.isEmpty {
@@ -244,6 +277,7 @@ final class ChatStore {
         func edit(_ change: (inout ChatMessage) -> Void) {
             guard let c = index(chatID), let m = chats[c].messages.firstIndex(where: { $0.id == replyID }) else { return }
             change(&chats[c].messages[m])
+            contentDirty.insert(chatID) // the streaming reply's rows are rewritten by the next flush
         }
         let start = Date()
         var first: Date?
@@ -618,11 +652,7 @@ private struct Conversation: View {
                     }
                     Menu {
                         Button("Chat Statistics") { showStats = true }
-                        Button("Show Chat Files in Finder") {
-                            let file = ChatStore.url
-                            if FileManager.default.fileExists(atPath: file.path) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                            else { NSWorkspace.shared.open(Store.dir) }
-                        }
+                        Button("Show Chat Files in Finder") { NSWorkspace.shared.open(Store.dir) }
                         Divider()
                         Button("Delete Chat", role: .destructive) { store.delete([chatID]) }
                         Button("Delete All Chats…", role: .destructive, action: onDeleteAll)

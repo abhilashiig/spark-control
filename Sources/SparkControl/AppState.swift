@@ -67,8 +67,10 @@ final class AppState {
     /// A model is serving on the Spark that no recipe matches.
     var external: String?
     var logs: [LogLine] = []
+    /// The recent end of the request history, newest first; it lives in the database across restarts.
     var requests: [RequestEntry] = []
-    var usage: [UsageRecord]
+    /// Bumped when a request finishes; the Usage page reloads its records from the database on it.
+    var requestVersion = 0
     var discovered: [String]?
     var discovering = false
     var tf = TensorFold.Status() { didSet { notifyCatalog(from: oldValue) } }
@@ -157,7 +159,7 @@ final class AppState {
         var loaded = Store.loadConfig()
         loaded.recipes = loaded.recipes.map { $0.migrated(defaultPort: loaded.device?.backendPort ?? 18300) }
         config = loaded
-        usage = Store.loadUsage()
+        requests = Store.loadRequests()
         showSetup = loaded.device == nil
         let g = Gateway(state: self)
         gateway = g
@@ -168,7 +170,10 @@ final class AppState {
         }
         monitor.start(queue: .main)
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if let self, self.saveTask != nil { Store.save(self.config) } }
+            MainActor.assumeIsolated {
+                if let self, self.saveTask != nil { Store.save(self.config) }
+                Database.shared.flush() // let queued writes land before the process goes
+            }
         }
         Task {
             if tapoConfigured { await checkTapoReachable() }
@@ -1179,16 +1184,11 @@ final class AppState {
 
     func beginRequest(method: String, path: String, model: String, client: String, userAgent: String, body: Data,
                       thinking: String? = nil) -> UUID {
-        let e = RequestEntry(method: method, path: path, model: model, client: client, userAgent: userAgent,
-                             forwarded: String(decoding: body.prefix(1 << 20), as: UTF8.self), thinking: thinking)
+        let e = RequestEntry(method: method, path: path, model: model, client: client, userAgent: userAgent, thinking: thinking)
+        Store.insertRequest(e, body: body)
         requests.insert(e, at: 0)
-        // At most 200 entries and ~4 MB of request bodies; older entries keep their stats but drop the body.
-        if requests.count > 200 { requests.removeLast(requests.count - 200) }
-        var bytes = 0
-        for i in requests.indices.dropFirst() where !requests[i].forwarded.isEmpty {
-            bytes += requests[i].forwarded.utf8.count
-            if bytes + e.forwarded.utf8.count > 4 << 20 { requests[i].forwarded = "" }
-        }
+        // The list keeps the newest 1,000 in memory; the database keeps (and prunes) the rest.
+        if requests.count > Store.requestsInMemory { requests.removeLast(requests.count - Store.requestsInMemory) }
         return e.id
     }
 
@@ -1206,19 +1206,19 @@ final class AppState {
             requests[i].decodeTime = decodeTime
             requests[i].cost = cost
             requests[i].error = error
+            Store.finishRequest(requests[i])
+        } else {
+            // It finished after its entry left the live list; the row still needs its stats.
+            Store.finishRequest(id, status: status, duration: duration, prompt: u?.prompt ?? 0, completion: u?.completion ?? 0,
+                                cached: u?.cached ?? 0, reasoning: u?.reasoning ?? 0, cost: cost, ttft: ttft, decodeTime: decodeTime, error: error)
         }
-        if let u {
-            let rec = UsageRecord(date: Date(), model: recipe.apiID, client: requests.first { $0.id == id }?.client, prompt: u.prompt, completion: u.completion, cached: u.cached, reasoning: u.reasoning, cost: cost,
-                                  ttft: ttft, decodeTime: decodeTime)
-            usage.append(rec)
-            Store.append(rec)
-            if usage.count > Store.usageLimit + 1000 { usage = Store.loadUsage() } // trims the file too
-        }
+        requestVersion += 1
     }
 
     func resetUsage() {
-        usage = []
+        requests = []
         Store.resetUsage()
+        requestVersion += 1 // the Usage page reloads (to empty) on it
     }
 
     // MARK: Logs

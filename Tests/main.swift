@@ -901,4 +901,146 @@ check(tapoCMAC.map { String(format: "%02x", $0) }.joined() == "bb1d6929e95937287
 let tapoCfg = try! JSONDecoder().decode(Config.self, from: Data(#"{"recipes":[]}"#.utf8))
 check(!tapoCfg.tapo.enabled && tapoCfg.tapo.powerCycleDelaySeconds == 10, "old configs default TapoPlugConfig cleanly")
 
+// MARK: SQLite storage
+// Point the app's data folder at a temp dir and reopen the database there, so this never reads
+// or migrates the developer's real Application Support files.
+Store.dir = FileManager.default.temporaryDirectory.appending(path: "spark-selfcheck-\(getpid())")
+try? FileManager.default.removeItem(at: Store.dir)
+try! FileManager.default.createDirectory(at: Store.dir, withIntermediateDirectories: true)
+
+// The one-time migration finds whatever the old JSON files left behind…
+let migratedConfig = #"{"recipes":[{"name":"Migrated","startCommand":"s","stopCommand":"t"}],"gateway":{"port":18099}}"#
+try! migratedConfig.write(to: Store.configURL, atomically: true, encoding: .utf8)
+let benchID = UUID()
+try! JSONEncoder().encode([benchID: [Benchmark.Result]()] as [UUID: [Benchmark.Result]]).write(to: Store.dir.appending(path: "benchmarks.json"))
+let oldUsage = [UsageRecord(date: .now.addingTimeInterval(-3600), model: "old-m", client: "Kilo", prompt: 10, completion: 5,
+                            cached: nil, reasoning: nil, cost: 0.01, ttft: nil, decodeTime: nil),
+                UsageRecord(date: .now, model: "old-m", client: nil, prompt: 20, completion: 7,
+                            cached: 4, reasoning: 2, cost: 0.02, ttft: 1.5, decodeTime: 0.5)]
+try! oldUsage.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) + "\n" }
+    .joined().write(to: Store.dir.appending(path: "usage.jsonl"), atomically: true, encoding: .utf8)
+let migratedChatID = UUID(), migratedMsgID = UUID()
+try! #"[{"id":"\#(migratedChatID.uuidString)","title":"Old chat","model":"m","messages":[{"id":"\#(migratedMsgID.uuidString)","role":"user","content":"from json"}],"updated":700000000.0},{"title":5}]"#
+    .write(to: Store.dir.appending(path: "chats.json"), atomically: true, encoding: .utf8)
+// Opening the database is what imports them; reopen() makes that (and the temp dir) structural.
+Database.reopen()
+
+check(Store.loadConfig().gateway.port == 18099, "config.json migrates into the database")
+check(!FileManager.default.fileExists(atPath: Store.configURL.path)
+      && FileManager.default.fileExists(atPath: Store.dir.appending(path: "config.json.migrated").path),
+      "the old config.json is kept as a backup, not in use")
+check(Store.loadBenchmarks()[benchID] != nil, "benchmarks.json migrates into the database")
+check(Store.loadUsage(since: .distantPast).count == 2, "usage.jsonl history migrates into the database")
+check(Store.loadRequests().isEmpty, "migrated usage rows stay out of the Requests list")
+check(Store.chatMetadatas().map(\.id) == [migratedChatID],
+      "chats.json imports chat by chat: the unreadable one is skipped, not fatal")
+check(Store.chatMessages(migratedChatID).map(\.content) == ["from json"], "imported chats keep their messages")
+check(FileManager.default.fileExists(atPath: Store.dir.appending(path: "chats.json.migrated").path),
+      "the imported chats.json is kept as a backup")
+
+// …and from then on the database is the only store: saves round-trip, files never reappear.
+var cfg = Store.loadConfig()
+cfg.gateway.port = 19000
+Store.save(cfg)
+Database.shared.flush()
+check(Store.loadConfig().gateway.port == 19000, "config saves and loads through the database")
+check(!FileManager.default.fileExists(atPath: Store.configURL.path), "saving config creates no config.json")
+
+// Requests: one row per call, stats later, body only on demand, and it feeds the Usage totals.
+let entry = RequestEntry(method: "POST", path: "/v1/chat/completions", model: "m", client: "Kilo", userAgent: "ua", thinking: "Off")
+Store.insertRequest(entry, body: Data(#"{"model":"m"}"#.utf8))
+var finished = entry
+finished.status = 200; finished.duration = 2; finished.prompt = 7; finished.completion = 3; finished.cost = 0.5
+finished.cached = 2; finished.reasoning = 1; finished.ttft = 0.4; finished.decodeTime = 1.2
+Store.finishRequest(finished)
+Database.shared.flush()
+let listed = Store.loadRequests()
+check(listed.count == 1 && listed[0].id == entry.id && listed[0].status == 200 && listed[0].prompt == 7
+      && listed[0].thinking == "Off", "requests persist across (re)loads")
+check(Store.requestBody(entry.id) == #"{"model":"m"}"#, "a request body loads when inspected")
+check(Store.loadUsage(since: .distantPast).contains { $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" },
+      "usage totals read from the request table")
+check(Store.dayUsage(model: "m").requests == 1, "a model's 24h stats read from the request table")
+Store.resetUsage()
+check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")
+
+// A request that finishes after a newer one already landed must still show up: the read is by date
+// and completion, not by an insert-time cursor that could have walked past it. (This is the normal
+// shape of parallel streaming — the chat title request finishes before the reply it sits beside.)
+do {
+    let older = RequestEntry(method: "POST", path: "/v1/chat/completions", model: "older", client: "Kilo", userAgent: "ua", thinking: nil)
+    Store.insertRequest(older, body: Data("{}".utf8)) // lower rowid, no tokens yet
+    let newer = RequestEntry(method: "POST", path: "/v1/chat/completions", model: "newer", client: "Kilo", userAgent: "ua", thinking: nil)
+    Store.insertRequest(newer, body: Data("{}".utf8))
+    var n = newer; n.status = 200; n.prompt = 5; n.completion = 2
+    Store.finishRequest(n) // newer finishes first
+    Database.shared.flush()
+    var o = older; o.status = 200; o.prompt = 9; o.completion = 4
+    Store.finishRequest(o) // older finishes after, with a lower rowid
+    Database.shared.flush()
+    let models = Set(Store.loadUsage(since: .distantPast).map(\.model))
+    check(models == ["older", "newer"], "a late-finishing request is not lost from usage")
+}
+
+// Retention: bodies past the 128 MB budget are dropped (stats stay), judged by the stored body_size
+// alone, so fake 60 MB sizes on tiny bodies exercise the cap without writing 180 MB.
+do {
+    Store.resetUsage()
+    let big = (0..<3).map { _ in UUID() } // newest first
+    Database.shared.transaction { tx in
+        for (i, id) in big.enumerated() {
+            tx.writeNow("INSERT INTO requests(id, date, body_size, body) VALUES(?, ?, ?, 'x')",
+                        [id.uuidString, Date.now.timeIntervalSince1970 - Double(100 * (i + 1)), 60 << 20])
+        }
+    }
+    Store.insertRequest(RequestEntry(method: "POST", path: "/", model: "m", client: "", userAgent: "", thinking: nil),
+                        body: Data("{}".utf8))
+    Database.shared.pruneRequests() // directly: the every-64-writes timer depends on what earlier sections inserted
+    Database.shared.flush()
+    check(Store.requestBody(big[0]) == "x" && Store.requestBody(big[1]) == "x" && Store.requestBody(big[2]) == nil,
+          "retention drops the bodies past the byte budget")
+    check(Database.shared.scalar("SELECT COUNT(*) FROM requests") as? Int == 4, "retention keeps the stats of pruned bodies")
+    check(Database.shared.scalar("SELECT body_size FROM requests WHERE body = '{}'") as? Int == 2,
+          "a request's body size is stored in bytes on insert")
+
+    // Text is bound and read by byte count, so an embedded NUL can't truncate it.
+    Database.shared.kvSetLater("nul-check", "a\u{0}b")
+    check(Database.shared.kvGet("nul-check") == "a\u{0}b", "text with an embedded NUL round-trips intact")
+    Store.resetUsage()
+}
+
+// Chats: metadata and messages/attachments in the database, images as raw blobs, cascade deletes.
+Store.deleteChats([migratedChatID]) // keep the list for just this section's chat
+let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9])
+let chatID = UUID(), msgID = UUID(), imageID = UUID(), textID = UUID(), emptyID = UUID()
+var savedChat = Chat(id: chatID, title: "Screens", model: "m")
+savedChat.messages = [ChatMessage(id: msgID, role: "user", content: "look",
+    attachments: [
+        ChatAttachment(id: imageID, name: "shot.jpg", kind: .image, mime: "image/jpeg", payload: jpeg.base64EncodedString()),
+        ChatAttachment(id: textID, name: "note.txt", kind: .text, payload: "hello there"),
+        ChatAttachment(id: emptyID, name: "empty.txt", kind: .text, payload: ""),
+    ])]
+Store.writeChat(savedChat, pos: 0)
+Store.writeChatMessages(savedChat)
+check(Store.chatMetadatas().map(\.id) == [chatID], "a chat's metadata round-trips")
+var back = Store.chatMessages(chatID)
+check(back.count == 1 && back[0].id == msgID && back[0].content == "look"
+      && back[0].attachments.count == 3, "messages round-trip with all three attachments")
+check(back[0].attachments.first { $0.id == emptyID }?.payload == "",
+      "a zero-byte attachment survives (an empty blob must not bind as NULL)")
+let image = back[0].attachments.first { $0.kind == .image }
+check(image?.payload == jpeg.base64EncodedString(), "an image attachment survives the raw-blob round trip")
+check(back[0].attachments.first { $0.id == textID }?.payload == "hello there", "a text attachment round-trips")
+// Images are stored as bytes, not base64: the blob is the image, ~25% smaller than the payload string.
+let storedBytes = Database.shared.scalar("SELECT data FROM attachments WHERE id = ?", [imageID.uuidString]) as? Data
+check(storedBytes == jpeg, "attachments are stored as raw bytes, not base64")
+// Editing (here: dropping the message) rewrites only that chat, and deleted messages lose their uploads.
+savedChat.messages = []
+Store.writeChatMessages(savedChat)
+check(Store.chatMessages(chatID).isEmpty, "deleted messages are dropped from the database")
+check(Database.shared.scalar("SELECT COUNT(*) FROM attachments") as? Int == 0, "a deleted message takes its attachments with it")
+Store.deleteChats([chatID])
+check(Store.chatMetadatas().isEmpty
+      && Database.shared.scalar("SELECT COUNT(*) FROM messages") as? Int == 0, "deleting a chat cascades to its history")
+
 print("All checks passed")

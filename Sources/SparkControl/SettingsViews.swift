@@ -307,7 +307,7 @@ private struct GeneralSettings: View {
             .help("System follows macOS")
             Toggle("Open at login", isOn: $state.launchAtLogin)
             LabeledContent("Data") {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Store.configURL]) }
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([Database.file]) }
             }
             LabeledContent("Benchmark results") {
                 Button("Clear…", role: .destructive) { confirmClearBench = true }

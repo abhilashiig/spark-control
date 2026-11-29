@@ -315,6 +315,213 @@ extension SharedModels {
     }
 }
 
+// MARK: Chats
+
+struct ChatAttachment: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable { case image, text }
+    var id = UUID()
+    var name: String
+    var kind: Kind
+    var mime = "text/plain"
+    /// Base64 JPEG for images, the extracted text otherwise.
+    var payload: String
+
+    init(id: UUID = UUID(), name: String, kind: Kind, mime: String = "text/plain", payload: String) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.mime = mime
+        self.payload = payload
+    }
+
+    // See "Tolerant decoding" below: an older chats.json can't fail on keys added since.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ChatAttachment(name: "", kind: .text, payload: "")
+        id = try c.value(.id, or: d.id)
+        name = try c.value(.name, or: d.name)
+        kind = try c.value(.kind, or: d.kind)
+        mime = try c.value(.mime, or: d.mime)
+        payload = try c.value(.payload, or: d.payload)
+    }
+}
+
+struct ChatMessage: Codable, Identifiable {
+    var id = UUID()
+    var role: String
+    var content = ""
+    var reasoning = ""
+    var attachments: [ChatAttachment] = []
+    var stats: String?
+    var error: String?
+    /// Replies only: what the request used, for the chat's stats.
+    var usage: UsageRecord?
+
+    init(id: UUID = UUID(), role: String, content: String = "", reasoning: String = "",
+         attachments: [ChatAttachment] = [], stats: String? = nil, error: String? = nil, usage: UsageRecord? = nil) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.reasoning = reasoning
+        self.attachments = attachments
+        self.stats = stats
+        self.error = error
+        self.usage = usage
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ChatMessage(role: "")
+        id = try c.value(.id, or: d.id)
+        role = try c.value(.role, or: d.role)
+        content = try c.value(.content, or: d.content)
+        reasoning = try c.value(.reasoning, or: d.reasoning)
+        attachments = try c.value(.attachments, or: d.attachments)
+        stats = try c.decodeIfPresent(String.self, forKey: .stats)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        usage = try c.decodeIfPresent(UsageRecord.self, forKey: .usage)
+    }
+}
+
+struct Chat: Codable, Identifiable {
+    var id = UUID()
+    var title = "New Chat"
+    var model = ""
+    var profile: UUID?
+    /// Extra instructions for this chat, sent after the profile's prompt.
+    var system = ""
+    var messages: [ChatMessage] = []
+    var updated = Date()
+    /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
+    var effort: String?
+
+    init(id: UUID = UUID(), title: String = "New Chat", model: String = "", profile: UUID? = nil,
+         system: String = "", messages: [ChatMessage] = [], updated: Date = Date(), effort: String? = nil) {
+        self.id = id
+        self.title = title
+        self.model = model
+        self.profile = profile
+        self.system = system
+        self.messages = messages
+        self.updated = updated
+        self.effort = effort
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Chat()
+        id = try c.value(.id, or: d.id)
+        title = try c.value(.title, or: d.title)
+        model = try c.value(.model, or: d.model)
+        profile = try c.decodeIfPresent(UUID.self, forKey: .profile)
+        system = try c.value(.system, or: d.system)
+        messages = try c.value(.messages, or: d.messages)
+        updated = try c.value(.updated, or: d.updated)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+    }
+}
+
+extension Store {
+    /// Chat rows without messages; a chat's history is read when it first opens.
+    static func chatMetadatas() -> [Chat] {
+        Database.shared.rows("SELECT id, title, model, profile, system, updated, effort FROM chats ORDER BY pos").compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var c = Chat()
+            c.id = id
+            c.title = row[1] as? String ?? "New Chat"
+            c.model = row[2] as? String ?? ""
+            c.profile = (row[3] as? String).flatMap { UUID(uuidString: $0) }
+            c.system = row[4] as? String ?? ""
+            c.updated = Date(timeIntervalSince1970: row[5] as? Double ?? 0)
+            c.effort = row[6] as? String
+            return c
+        }
+    }
+
+    static func chatMessages(_ id: UUID) -> [ChatMessage] {
+        let atts = Database.shared.rows("""
+        SELECT a.id, a.message_id, a.name, a.kind, a.mime, a.data FROM attachments a
+        JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.rowid
+        """, [id.uuidString])
+        var byMessage: [String: [ChatAttachment]] = [:]
+        for a in atts {
+            let kind = ChatAttachment.Kind(rawValue: a[3] as? String ?? "text") ?? .text
+            let raw = a[5] as? Data ?? Data()
+            let att = ChatAttachment(id: UUID(uuidString: a[0] as? String ?? "") ?? UUID(),
+                                     name: a[2] as? String ?? "", kind: kind, mime: a[4] as? String ?? "text/plain",
+                                     // Images are stored as raw JPEG bytes; text as UTF-8. Neither carries base64's 33% bloat.
+                                     payload: kind == .image ? raw.base64EncodedString() : String(decoding: raw, as: UTF8.self))
+            byMessage[a[1] as? String ?? "", default: []].append(att)
+        }
+        return Database.shared.rows("SELECT id, role, content, reasoning, stats, error, usage FROM messages WHERE chat_id = ? ORDER BY seq", [id.uuidString]).compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var m = ChatMessage(id: id, role: row[1] as? String ?? "user", content: row[2] as? String ?? "", reasoning: row[3] as? String ?? "")
+            m.stats = row[4] as? String
+            m.error = row[5] as? String
+            m.usage = (row[6] as? String).flatMap { try? JSONDecoder().decode(UsageRecord.self, from: Data($0.utf8)) }
+            m.attachments = byMessage[id.uuidString] ?? []
+            return m
+        }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int) {
+        Database.shared.transaction { writeChat(c, pos: pos, tx: $0) }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int, tx: Database) {
+        tx.writeNow("""
+        INSERT INTO chats(id, title, model, profile, system, updated, effort, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, profile = excluded.profile,
+               system = excluded.system, updated = excluded.updated, effort = excluded.effort, pos = excluded.pos
+        """, [c.id.uuidString, c.title, c.model, c.profile.map { $0.uuidString }, c.system,
+              c.updated.timeIntervalSince1970, c.effort, pos])
+    }
+
+    /// Persists a dirty chat's messages: every message row is re-upserted (small text; the chat is
+    /// the unit of change), but attachment blobs are only written when their row is new — an
+    /// attachment never changes once sent — and dropped messages lose their uploads.
+    /// False when the write rolled back; the caller keeps the chat dirty so a later save retries.
+    @discardableResult
+    static func writeChatMessages(_ c: Chat) -> Bool {
+        Database.shared.transaction { writeChatMessages(c, tx: $0) }
+    }
+
+    static func writeChatMessages(_ c: Chat, tx: Database) {
+        let keep = Set(c.messages.map { $0.id.uuidString })
+        for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
+            guard let id = row[0] as? String, !keep.contains(id) else { continue }
+            tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
+            tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
+        }
+        let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
+        for (seq, m) in c.messages.enumerated() {
+            tx.writeNow("""
+            INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
+                   reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
+            """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
+                  m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
+            for a in m.attachments where !stored.contains(a.id.uuidString) {
+                let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
+                tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
+                            [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
+            }
+        }
+    }
+
+    static func deleteChats(_ ids: Set<UUID>) {
+        Database.shared.transaction { deleteChats(ids, tx: $0) }
+    }
+
+    static func deleteChats(_ ids: Set<UUID>, tx: Database) {
+        for id in ids {
+            tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
+            tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
+            tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
+        }
+    }
+}
+
 struct UsageRecord: Codable {
     var date: Date
     var model: String
@@ -330,15 +537,16 @@ struct UsageRecord: Codable {
     var decodeTime: Double?
 }
 
+/// One gateway call. Rows live in the database and survive restarts; the body is loaded only
+/// when a request is inspected, so keeping tens of thousands of them costs no memory.
 struct RequestEntry: Identifiable {
-    let id = UUID()
-    let date = Date()
+    let id: UUID
+    let date: Date
     let method: String
     let path: String
     let model: String
     let client: String
     let userAgent: String
-    var forwarded: String
     /// What the forwarded body asked of thinking (Transform.thinkingLabel).
     var thinking: String?
     var status = 0
@@ -351,87 +559,252 @@ struct RequestEntry: Identifiable {
     var ttft: Double?
     var decodeTime: Double?
     var error: String?
+
+    init(id: UUID = UUID(), date: Date = Date(), method: String, path: String, model: String, client: String,
+         userAgent: String, thinking: String?) {
+        self.id = id
+        self.date = date
+        self.method = method
+        self.path = path
+        self.model = model
+        self.client = client
+        self.userAgent = userAgent
+        self.thinking = thinking
+    }
 }
 
 enum Store {
-    static let dir: URL = {
-        let d = URL.applicationSupportDirectory.appending(path: "Spark Control", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d
+    /// The app support folder; also where the old JSON files sat before their one-time import.
+    /// The self-check points this at a temp folder before the database is first touched.
+    nonisolated(unsafe) static var dir: URL = {
+        URL.applicationSupportDirectory.appending(path: "Spark Control", directoryHint: .isDirectory)
     }()
-    static let configURL = dir.appending(path: "config.json")
-    static let usageURL = dir.appending(path: "usage.jsonl")
+    static var configURL: URL { dir.appending(path: "config.json") }
+
+    /// Move everything the old JSON files hold into the database, once. The backup move and the
+    /// "done" marker happen only after the data has committed, so a bad file or a crash mid-import
+    /// costs nothing: the next launch retries from the still-present original.
+    /// Called by `Database` right after it opens, on the database queue.
+    static func migrateJSONFiles(_ db: Database) {
+        if db.kvGetNow("config") == nil, let data = db.peekJSONFile("config.json") {
+            // Decode first: an unreadable config is retired like the old load used to set it aside, never imported.
+            if (try? JSONDecoder().decode(Config.self, from: data)) != nil {
+                db.kvSetNow("config", String(decoding: data, as: UTF8.self))
+            }
+            db.retireJSONFile("config.json")
+        }
+        if db.kvGetNow("benchmarks") == nil, let data = db.peekJSONFile("benchmarks.json") {
+            if (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: data)) != nil {
+                db.kvSetNow("benchmarks", String(decoding: data, as: UTF8.self))
+            }
+            db.retireJSONFile("benchmarks.json") // corrupt or not, a corrupt one must not be re-read every launch
+        }
+        if db.kvGetNow("migrated_usage") == nil, let data = db.peekJSONFile("usage.jsonl") {
+            let d = JSONDecoder()
+            let committed = db.transactionNow { tx in
+                tx.kvSetNow("migrated_usage", "1") // marks itself inside the transaction it guards: a rollback retries
+                for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                    guard let r = try? d.decode(UsageRecord.self, from: Data(line.utf8)) else { continue }
+                    tx.writeNow("""
+                    INSERT INTO requests(id, date, model, client, status, prompt, completion, cached, reasoning, cost, ttft, decode_time, usage_only)
+                    VALUES(?, ?, ?, ?, 200, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """, [UUID().uuidString, r.date.timeIntervalSince1970, r.model, r.client ?? "",
+                          r.prompt, r.completion, r.cached ?? 0, r.reasoning ?? 0, r.cost, r.ttft, r.decodeTime])
+                }
+            }
+            if committed {
+                db.retireJSONFile("usage.jsonl")
+            } else {
+                NSLog("Spark Control: importing usage.jsonl failed; will retry next launch")
+            }
+        }
+        if db.kvGetNow("migrated_chats") == nil, let data = db.peekJSONFile("chats.json") {
+            if let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                // Element by element: one undecodable chat must not cost the user every other chat.
+                let chats = items.compactMap { obj in
+                    (try? JSONDecoder().decode(Chat.self, from: (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()))
+                }
+                if chats.count < items.count {
+                    NSLog("Spark Control: chats.json: skipped \(items.count - chats.count) unreadable chat(s)")
+                }
+                let committed = db.transactionNow { tx in
+                    tx.kvSetNow("migrated_chats", "1") // inside the transaction: a rollback (or a crash) retries, and a committed import can't run twice
+                    for (pos, c) in chats.enumerated() {
+                        writeChat(c, pos: pos, tx: tx)
+                        writeChatMessages(c, tx: tx)
+                    }
+                }
+                if committed {
+                    db.retireJSONFile("chats.json")
+                } else {
+                    NSLog("Spark Control: importing chats.json failed; will retry next launch")
+                }
+            } else {
+                // Not JSON at all: set aside like the old config path did, rather than retry forever.
+                db.kvSetNow("migrated_chats", "1")
+                db.retireJSONFile("chats.json")
+            }
+        }
+    }
 
     static func loadConfig() -> Config {
-        guard let data = try? Data(contentsOf: configURL) else { return .seed }
-        if var c = try? JSONDecoder().decode(Config.self, from: data) {
+        guard let text = Database.shared.kvGet("config") else { return .seed }
+        if var c = try? JSONDecoder().decode(Config.self, from: Data(text.utf8)) {
             c.recipes.removeAll(where: \.isBlank)
             if FileManager.default.fileExists(atPath: legacyProfilesURL.path) {
                 save(c)
+                Database.shared.flush() // the profiles ride this write: let it land before deleting their only copy
                 try? FileManager.default.removeItem(at: legacyProfilesURL)
             }
             return c
         }
-        // Never silently overwrite a config we couldn't read.
-        try? FileManager.default.moveItem(at: configURL, to: dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json"))
+        // Never silently overwrite a config we couldn't read: set it aside to look at, then start fresh.
+        // The stored value is replaced with the same seed that is returned, or every launch would
+        // write another unreadable file and the two would keep disagreeing.
+        let note = dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json")
+        try? text.write(to: note, atomically: true, encoding: .utf8)
+        save(.seed)
         return .seed
     }
 
     /// Where profiles were kept before they moved into the config.
-    static let legacyProfilesURL = dir.appending(path: "chat-profiles.json")
+    static var legacyProfilesURL: URL { dir.appending(path: "chat-profiles.json") }
     static func legacyProfiles() -> [ChatProfile]? {
         (try? Data(contentsOf: legacyProfilesURL)).flatMap { try? JSONDecoder().decode([ChatProfile].self, from: $0) }
     }
 
+    /// Holds API keys; the database file is owner-only, like config.json was. Queued off the UI.
     static func save(_ c: Config) {
         var c = c
         c.recipes.removeAll(where: \.isBlank)
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        // Holds API keys. The folder is owner-only too: an atomic write briefly has default permissions.
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        try? e.encode(c).write(to: configURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        e.outputFormatting = [.sortedKeys]
+        guard let data = try? e.encode(c) else { return }
+        Database.shared.kvSetLater("config", String(decoding: data, as: UTF8.self))
     }
 
-    /// The newest records kept; `AppState` reloads (and so trims) once a running session gets 1,000 past it.
-    static let usageLimit = 50_000
+    // MARK: Requests and usage (one table backs both views)
 
-    static func loadUsage() -> [UsageRecord] {
-        guard let text = try? String(contentsOf: usageURL, encoding: .utf8) else { return [] }
-        let lines = text.split(separator: "\n")
-        let kept = lines.suffix(usageLimit)
-        if kept.count < lines.count {
-            try? (kept.joined(separator: "\n") + "\n").write(to: usageURL, atomically: true, encoding: .utf8)
+    /// Requests kept in memory for the live list; the database holds far more.
+    static let requestsInMemory = 1000
+
+    static func insertRequest(_ e: RequestEntry, body: Data) {
+        // Bodies stop at 1 MB; retention later prunes the oldest to bound the disk cost.
+        let text = String(decoding: body.prefix(1 << 20), as: UTF8.self)
+        Database.shared.runLater("""
+        INSERT INTO requests(id, date, method, path, model, client, user_agent, thinking, status, body_size, body)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        """, [e.id.uuidString, e.date.timeIntervalSince1970, e.method, e.path, e.model, e.client,
+              e.userAgent, e.thinking, text.utf8.count, text])
+        Database.shared.pruneRequestsSoon()
+    }
+
+    static func finishRequest(_ id: UUID, status: Int, duration: Double, prompt: Int, completion: Int, cached: Int,
+                              reasoning: Int, cost: Double, ttft: Double?, decodeTime: Double?, error: String?) {
+        Database.shared.runLater("""
+        UPDATE requests SET status = ?, duration = ?, prompt = ?, completion = ?, cached = ?, reasoning = ?,
+               cost = ?, ttft = ?, decode_time = ?, error = ?
+        WHERE id = ?
+        """, [status, duration, prompt, completion, cached, reasoning, cost, ttft, decodeTime, error, id.uuidString])
+    }
+
+    static func finishRequest(_ e: RequestEntry) {
+        finishRequest(e.id, status: e.status, duration: e.duration, prompt: e.prompt, completion: e.completion,
+                      cached: e.cached, reasoning: e.reasoning, cost: e.cost, ttft: e.ttft, decodeTime: e.decodeTime, error: e.error)
+    }
+
+    /// The newest requests, bodies excluded; usage-only rows (migrated from usage.jsonl) stay out of the list.
+    static func loadRequests(limit: Int = requestsInMemory) -> [RequestEntry] {
+        Database.shared.rows("""
+        SELECT id, date, method, path, model, client, user_agent, thinking, status, duration,
+               prompt, completion, cached, reasoning, cost, ttft, decode_time, error
+        FROM requests WHERE usage_only = 0 ORDER BY date DESC, rowid DESC LIMIT ?
+        """, [limit]).compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var e = RequestEntry(id: id, date: Date(timeIntervalSince1970: row[1] as? Double ?? 0),
+                                 method: row[2] as? String ?? "", path: row[3] as? String ?? "",
+                                 model: row[4] as? String ?? "", client: row[5] as? String ?? "",
+                                 userAgent: row[6] as? String ?? "", thinking: row[7] as? String)
+            e.status = row[8] as? Int ?? 0
+            e.duration = row[9] as? Double ?? 0
+            e.prompt = row[10] as? Int ?? 0
+            e.completion = row[11] as? Int ?? 0
+            e.cached = row[12] as? Int ?? 0
+            e.reasoning = row[13] as? Int ?? 0
+            e.cost = row[14] as? Double ?? 0
+            e.ttft = row[15] as? Double
+            e.decodeTime = row[16] as? Double
+            e.error = row[17] as? String
+            return e
         }
-        let d = JSONDecoder()
-        return kept.compactMap { try? d.decode(UsageRecord.self, from: Data($0.utf8)) }
     }
 
-    static func append(_ r: UsageRecord) {
-        guard var line = try? JSONEncoder().encode(r) else { return }
-        line.append(10)
-        if let h = try? FileHandle(forWritingTo: usageURL) {
-            _ = try? h.seekToEnd()
-            try? h.write(contentsOf: line)
-            try? h.close()
-        } else {
-            try? line.write(to: usageURL)
+    /// nil once retention has dropped the body; "" when the call never had one (a GET).
+    static func requestBody(_ id: UUID) -> String? {
+        guard let row = Database.shared.first("SELECT body FROM requests WHERE id = ?", [id.uuidString]) else { return nil }
+        return row.first as? String
+    }
+
+    /// Usage rows since a date, newest last. Rows qualify by their begin date and completion tokens,
+    /// so a request that finishes late is still picked up by the next read — no insert-time cursor
+    /// that could walk past it. One indexed read; the page runs it on demand, off the main thread.
+    static func loadUsage(since: Date) -> [UsageRecord] {
+        Database.shared.rows("""
+        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
+        FROM requests WHERE (prompt > 0 OR completion > 0) AND date >= ? ORDER BY date
+        """, [since.timeIntervalSince1970]).map { row in
+            UsageRecord(date: Date(timeIntervalSince1970: row[0] as? Double ?? 0), model: row[1] as? String ?? "",
+                        client: (row[2] as? String)?.nilIfEmpty, prompt: row[3] as? Int ?? 0, completion: row[4] as? Int ?? 0,
+                        cached: row[5] as? Int, reasoning: row[6] as? Int, cost: row[7] as? Double ?? 0,
+                        ttft: row[8] as? Double, decodeTime: row[9] as? Double)
         }
     }
 
-    static func resetUsage() { try? FileManager.default.removeItem(at: usageURL) }
+    /// A model's last-24-h figures, straight from the request table so the model page never loads history into memory.
+    struct DayStats: Equatable {
+        var requests = 0
+        var prompt = 0
+        var cost = 0.0
+        var topClient: String?
+    }
 
-    static let benchURL = dir.appending(path: "benchmarks.json")
+    static func dayUsage(model: String) -> DayStats {
+        let since = Date.now.addingTimeInterval(-86_400).timeIntervalSince1970
+        let totals = Database.shared.first("""
+        SELECT COUNT(*), COALESCE(SUM(prompt), 0), COALESCE(SUM(cost), 0)
+        FROM requests WHERE model = ? AND date >= ? AND (prompt > 0 OR completion > 0)
+        """, [model, since]) ?? [0, 0, 0.0]
+        let top = Database.shared.scalar("""
+        SELECT client FROM requests WHERE model = ? AND date >= ? AND (prompt > 0 OR completion > 0) AND client <> ''
+        GROUP BY client ORDER BY COUNT(*) DESC LIMIT 1
+        """, [model, since]) as? String
+        return DayStats(requests: totals[0] as? Int ?? 0, prompt: totals[1] as? Int ?? 0,
+                        cost: totals[2] as? Double ?? 0, topClient: top)
+    }
+
+    /// "Reset usage": the request history is the usage history now, so this clears both views.
+    /// Queued, not synchronous: the reload on the same queue waits for it, and the UI shouldn't fsync a 50k delete.
+    static func resetUsage() {
+        Database.shared.runLater("DELETE FROM requests", [])
+    }
+
+    // MARK: Benchmarks
 
     /// Benchmark runs per model id, newest last.
     static func loadBenchmarks() -> [UUID: [Benchmark.Result]] {
-        (try? Data(contentsOf: benchURL)).flatMap { try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: $0) } ?? [:]
+        guard let text = Database.shared.kvGet("benchmarks") else { return [:] }
+        return (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: Data(text.utf8))) ?? [:]
     }
 
     static func save(_ b: [UUID: [Benchmark.Result]]) {
-        try? JSONEncoder().encode(b).write(to: benchURL, options: .atomic)
+        let e = JSONEncoder()
+        guard let data = try? e.encode(b) else { return }
+        Database.shared.kvSetLater("benchmarks", String(decoding: data, as: UTF8.self))
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Speeds are only known for streamed requests (time to first token is measurable there).

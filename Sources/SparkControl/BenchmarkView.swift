@@ -72,7 +72,7 @@ extension AppState {
 
     func clearBenchmarks() {
         benchResults = [:]
-        try? FileManager.default.removeItem(at: Store.benchURL)
+        Store.save(benchResults)
     }
 
     func cancelBenchmark() {

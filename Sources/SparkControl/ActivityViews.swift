@@ -370,7 +370,7 @@ private struct RequestDetail: View {
                 }
             }
         }
-        .onChange(of: entry.id) { expanded = [] }
+        .onChange(of: entry.id) { expanded = []; loadedBody = nil } // never show the previous request's body while reading
         .task(id: entry.id) {
             let id = entry.id
             loadedBody = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
@@ -687,6 +687,8 @@ struct UsageView: View {
     @State private var confirmReset = false
     /// Read from the database for the chosen period; the app never keeps the whole history in memory.
     @State private var records: [UsageRecord] = []
+    /// The pending debounced reload; one quiet moment's requests trigger a single read, not one each.
+    @State private var reloadTask: Task<Void, Never>?
 
     enum Period: String, CaseIterable, Identifiable {
         case fourHours = "4h", day = "24h", week = "Week", month = "Month", year = "Year", all = "All"
@@ -793,10 +795,12 @@ struct UsageView: View {
             }
         }
         .background(Color.pageBackground)
-        .task(id: "\(period.rawValue)-\(state.requestVersion)") {
+        .task(id: period) {
             let since = period.since
             records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
         }
+        .onChange(of: state.requestVersion) { reloadSoon() }
+        .onDisappear { reloadTask?.cancel() }
         .confirmationDialog("Reset all usage history?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) { state.resetUsage() }
         } message: {
@@ -805,6 +809,17 @@ struct UsageView: View {
     }
 
     static func tps(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 100 ? 1 : 0))) + " tok/s" }
+
+    /// Reload the page's records a beat after activity settles, so a burst of finished requests costs one read.
+    private func reloadSoon() {
+        reloadTask?.cancel()
+        reloadTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            let since = period.since
+            records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+        }
+    }
     static func secs(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 10 ? 2 : 1))) + "s" }
     static func percent(_ v: Double) -> String { v.formatted(.percent.precision(.fractionLength(1))) }
 

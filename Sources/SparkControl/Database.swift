@@ -42,7 +42,9 @@ final class Database {
             return
         }
         if fresh { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path) }
-        exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
+        // journal_mode=DELETE keeps a single file (no -wal/-shm to chmod); cascades are hand-written DELETEs,
+        // so no foreign_keys pragma is needed.
+        exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;")
         exec("""
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests(
@@ -88,14 +90,19 @@ final class Database {
         return row.isEmpty ? nil : row[0]
     }
 
-    /// All of `body` commits atomically; `body` runs on the database queue, so use `writeNow`/`queryNow` there.
+    /// All of `body` commits atomically; a statement failure inside it rolls the whole thing back.
+    /// `body` runs on the database queue, so use `writeNow`/`queryNow` there.
     func transaction(_ body: (Database) -> Void) {
         queue.sync {
-            exec("BEGIN IMMEDIATE")
+            guard execStatement("BEGIN IMMEDIATE", []) else { return }
+            bodyError = false
             body(self)
-            exec("COMMIT")
+            if bodyError { execStatement("ROLLBACK", []) } else { _ = execStatement("COMMIT", []) }
         }
     }
+
+    /// Set when a statement fails inside the current transaction so `transaction` can roll back.
+    private var bodyError = false
 
     /// Execute directly; only ever called from inside `transaction` or `openAndMigrate` (same serial queue: `run` there would deadlock).
     func writeNow(_ sql: String, _ args: [Any?] = []) { execWrite(sql, args) }
@@ -110,22 +117,16 @@ final class Database {
     func flush() { queue.sync {} }
 
     /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals.
+    /// before their stats so history keeps its totals. Both sweeps ride the date index (no full-body scan).
     func pruneRequestsSoon() {
         queue.async {
             self.writesSincePrune += 1
             guard self.writesSincePrune >= 64 else { return }
             self.writesSincePrune = 0
-            self.execWrite("""
-            DELETE FROM requests WHERE rowid NOT IN (SELECT rowid FROM requests ORDER BY date DESC, rowid DESC LIMIT 50000);
-            """, [])
-            self.execWrite("""
-            UPDATE requests SET body = NULL WHERE body IS NOT NULL AND rowid NOT IN (
-                SELECT rowid FROM (
-                    SELECT rowid, SUM(LENGTH(body)) OVER (ORDER BY date DESC, rowid DESC) AS kept
-                    FROM requests WHERE body IS NOT NULL)
-                WHERE kept <= 64 * 1024 * 1024);
-            """, [])
+            // Keep the newest 50,000 requests' stats.
+            self.execWrite("DELETE FROM requests WHERE rowid NOT IN (SELECT rowid FROM requests ORDER BY date DESC, rowid DESC LIMIT 50000)", [])
+            // And bodies only for the newest few thousand; older requests keep their stats but drop the (up to 1 MB) body.
+            self.execWrite("UPDATE requests SET body = NULL WHERE body IS NOT NULL AND rowid NOT IN (SELECT rowid FROM requests WHERE body IS NOT NULL ORDER BY date DESC, rowid DESC LIMIT 4000)", [])
         }
     }
 
@@ -163,35 +164,64 @@ final class Database {
         }
     }
 
-    fileprivate func execWrite(_ sql: String, _ args: [Any?]) { _ = step(sql, args, read: false) }
-    fileprivate func query(_ sql: String, _ args: [Any?]) -> [[Any?]] { step(sql, args, read: true) }
+    fileprivate func execWrite(_ sql: String, _ args: [Any?]) {
+        if !execStatement(sql, args), handle != nil, inTransaction { bodyError = true }
+    }
 
-    private func step(_ sql: String, _ args: [Any?], read: Bool) -> [[Any?]] {
+    fileprivate func query(_ sql: String, _ args: [Any?]) -> [[Any?]] { step(sql, args, read: true).rows }
+
+    /// A statement that only reports success; used for PRAGMA/BEGIN/COMMIT and write path checks.
+    @discardableResult
+    private func execStatement(_ sql: String, _ args: [Any?]) -> Bool {
+        if !args.isEmpty { return step(sql, args, read: false).ok }
+        var err: UnsafeMutablePointer<CChar>?
+        let rc = sqlite3_exec(handle, sql, nil, nil, &err)
+        if rc != SQLITE_OK {
+            NSLog("Spark Control: \(err.map { String(cString: $0) } ?? "sqlite error (\(rc))") in \(sql.prefix(120))")
+            if let err { sqlite3_free(err) }
+        }
+        return rc == SQLITE_OK
+    }
+
+    /// Whether the connection is mid-transaction, so a failure should roll back rather than be ignored.
+    private var inTransaction: Bool { sqlite3_get_autocommit(handle) == 0 }
+
+    /// Runs a statement. `rows` are the result (reads); `ok` is false when prepare or a step errored,
+    /// so a failure like SQLITE_FULL or a constraint miss isn't silently swallowed.
+    private func step(_ sql: String, _ args: [Any?], read: Bool) -> (rows: [[Any?]], ok: Bool) {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
             NSLog("Spark Control: prepare failed (\(String(cString: sqlite3_errmsg(handle)))) for \(sql.prefix(160))")
-            return []
+            return ([], false)
         }
         defer { sqlite3_finalize(stmt) }
         for (i, arg) in args.enumerated() { bind(stmt, Int32(i + 1), arg) }
         var out: [[Any?]] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            var row: [Any?] = []
-            for col in 0..<sqlite3_column_count(stmt) {
-                switch sqlite3_column_type(stmt, col) {
-                case SQLITE_INTEGER: row.append(Int(sqlite3_column_int64(stmt, col)))
-                case SQLITE_FLOAT: row.append(sqlite3_column_double(stmt, col))
-                case SQLITE_TEXT: row.append(String(cString: sqlite3_column_text(stmt, col)))
-                case SQLITE_BLOB:
-                    let n = Int(sqlite3_column_bytes(stmt, col))
-                    row.append(n == 0 ? Data() : Data(bytes: sqlite3_column_blob(stmt, col), count: n))
-                default: row.append(nil)
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW {
+                guard read else { break } // a write shouldn't return rows
+                var row: [Any?] = []
+                for col in 0..<sqlite3_column_count(stmt) {
+                    switch sqlite3_column_type(stmt, col) {
+                    case SQLITE_INTEGER: row.append(Int(sqlite3_column_int64(stmt, col)))
+                    case SQLITE_FLOAT: row.append(sqlite3_column_double(stmt, col))
+                    case SQLITE_TEXT: row.append(String(cString: sqlite3_column_text(stmt, col)))
+                    case SQLITE_BLOB:
+                        let n = Int(sqlite3_column_bytes(stmt, col))
+                        row.append(n == 0 ? Data() : Data(bytes: sqlite3_column_blob(stmt, col), count: n))
+                    default: row.append(nil)
+                    }
                 }
+                out.append(row)
+            } else if rc == SQLITE_DONE {
+                return (out, true)
+            } else {
+                NSLog("Spark Control: step failed (\(String(cString: sqlite3_errmsg(handle)))) for \(sql.prefix(160))")
+                return (out, false)
             }
-            out.append(row)
-            if !read { break }
         }
-        return out
+        return (out, true)
     }
 
     private func bind(_ stmt: OpaquePointer?, _ i: Int32, _ value: Any?) {

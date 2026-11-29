@@ -4,41 +4,6 @@ import UniformTypeIdentifiers
 
 // MARK: Model
 
-struct ChatAttachment: Codable, Identifiable, Hashable {
-    enum Kind: String, Codable { case image, text }
-    var id = UUID()
-    var name: String
-    var kind: Kind
-    var mime = "text/plain"
-    /// Base64 JPEG for images, the extracted text otherwise.
-    var payload: String
-}
-
-struct ChatMessage: Codable, Identifiable {
-    var id = UUID()
-    var role: String
-    var content = ""
-    var reasoning = ""
-    var attachments: [ChatAttachment] = []
-    var stats: String?
-    var error: String?
-    /// Replies only: what the request used, for the chat's stats.
-    var usage: UsageRecord?
-}
-
-struct Chat: Codable, Identifiable {
-    var id = UUID()
-    var title = "New Chat"
-    var model = ""
-    var profile: UUID?
-    /// Extra instructions for this chat, sent after the profile's prompt.
-    var system = ""
-    var messages: [ChatMessage] = []
-    var updated = Date()
-    /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
-    var effort: String?
-}
-
 /// How long a reasoning model thinks before answering. Built on what the Spark's Qwen servers honour:
 /// enable_thinking turns thinking off, and vLLM's thinking_token_budget caps it (reasoning_effort is ignored).
 enum ThinkingEffort: String, CaseIterable, Identifiable {
@@ -82,6 +47,8 @@ final class ChatStore {
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     /// Chats whose messages are in memory; the list itself only carries metadata until a chat opens.
     @ObservationIgnored private var loaded: Set<UUID> = []
+    /// Chats whose first open is reading messages in the background; opening never blocks the UI.
+    @ObservationIgnored private var loading: Set<UUID> = []
     /// Chats whose messages changed since the last flush; metadata always saves with the list.
     @ObservationIgnored private var contentDirty: Set<UUID> = []
     private static let session: URLSession = {
@@ -114,14 +81,35 @@ final class ChatStore {
         }
     }
 
-    /// Loads a chat's messages and attachments on first open; after that they stay in memory.
-    /// Returns false only for an unknown id, so callers can guard on it.
+    /// Loads a chat's messages and attachments on first open, off the main thread — a chat can carry
+    /// dozens of multi-megabyte images, and base64-reading them must not freeze the click. Returns true
+    /// once they are in memory; false (while the read lands) tells send/resend to wait for a second try.
     @discardableResult
     func ensureLoaded(_ id: UUID) -> Bool {
         guard index(id) != nil else { return false }
-        guard !loaded.contains(id) else { return true }
+        if loaded.contains(id) { return true }
+        guard !loading.contains(id) else { return false }
+        loading.insert(id)
+        Task { [weak self] in
+            let messages = await Task.detached(priority: .userInitiated) { Store.chatMessages(id) }.value
+            guard let self else { return }
+            self.loading.remove(id)
+            if self.loaded.contains(id) { return } // a send took the synchronous read; its result stands
+            guard let i = self.index(id) else { return } // the chat was deleted while reading
+            self.loaded.insert(id)
+            self.chats[i].messages = messages
+        }
+        return false
+    }
+
+    /// Sends and resumes act on the open chat's messages, so they must not race the background read.
+    /// If it hasn't landed yet, read synchronously here (a click-and-send within a few ms, so rare).
+    private func ensureReady(_ id: UUID) -> Bool {
+        if ensureLoaded(id) { return true }
+        guard !loaded.contains(id), let i = index(id) else { return loaded.contains(id) }
+        loading.remove(id)
         loaded.insert(id)
-        chats[index(id)!].messages = Store.chatMessages(id)
+        chats[i].messages = Store.chatMessages(id)
         return true
     }
 
@@ -161,6 +149,7 @@ final class ChatStore {
         for id in ids { stop(id) }
         chats.removeAll { ids.contains($0.id) }
         loaded.subtract(ids)
+        loading.subtract(ids)
         contentDirty.subtract(ids)
         Thumbnails.cache = [:]
         Store.deleteChats(ids)
@@ -179,7 +168,7 @@ final class ChatStore {
 
     /// Replaces a sent message and everything after it, then sends the new text with its original attachments.
     func resend(_ messageID: UUID, text: String, chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard !streaming.contains(chatID), ensureLoaded(chatID), let i = index(chatID),
+        guard !streaming.contains(chatID), ensureReady(chatID), let i = index(chatID),
               let m = chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
         let attachments = chats[i].messages[m].attachments
         chats[i].messages.removeSubrange(m...)
@@ -187,7 +176,7 @@ final class ChatStore {
     }
 
     func send(_ text: String, attachments: [ChatAttachment], chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard let i = index(chatID), ensureLoaded(chatID), !streaming.contains(chatID) else { return }
+        guard let i = index(chatID), ensureReady(chatID), !streaming.contains(chatID) else { return }
         chats[i].messages.append(ChatMessage(role: "user", content: text, attachments: attachments))
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsTitle = chats[i].title == "New Chat"
@@ -408,102 +397,6 @@ final class ChatStore {
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let scaled = ctx.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: scaled).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
-    }
-}
-
-// MARK: Chat storage
-
-extension Store {
-    /// Chat rows without messages; a chat's history is read when it first opens.
-    static func chatMetadatas() -> [Chat] {
-        Database.shared.rows("SELECT id, title, model, profile, system, updated, effort FROM chats ORDER BY pos").compactMap { row in
-            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
-            var c = Chat()
-            c.id = id
-            c.title = row[1] as? String ?? "New Chat"
-            c.model = row[2] as? String ?? ""
-            c.profile = (row[3] as? String).flatMap { UUID(uuidString: $0) }
-            c.system = row[4] as? String ?? ""
-            c.updated = Date(timeIntervalSince1970: row[5] as? Double ?? 0)
-            c.effort = row[6] as? String
-            return c
-        }
-    }
-
-    static func chatMessages(_ id: UUID) -> [ChatMessage] {
-        let atts = Database.shared.rows("""
-        SELECT a.id, a.message_id, a.name, a.kind, a.mime, a.data FROM attachments a
-        JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.rowid
-        """, [id.uuidString])
-        var byMessage: [String: [ChatAttachment]] = [:]
-        for a in atts {
-            let kind = ChatAttachment.Kind(rawValue: a[3] as? String ?? "text") ?? .text
-            let raw = a[5] as? Data ?? Data()
-            let att = ChatAttachment(id: UUID(uuidString: a[0] as? String ?? "") ?? UUID(),
-                                     name: a[2] as? String ?? "", kind: kind, mime: a[4] as? String ?? "text/plain",
-                                     // Images are stored as raw JPEG bytes; text as UTF-8. Neither carries base64's 33% bloat.
-                                     payload: kind == .image ? raw.base64EncodedString() : String(decoding: raw, as: UTF8.self))
-            byMessage[a[1] as? String ?? "", default: []].append(att)
-        }
-        return Database.shared.rows("SELECT id, role, content, reasoning, stats, error, usage FROM messages WHERE chat_id = ? ORDER BY seq", [id.uuidString]).compactMap { row in
-            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
-            var m = ChatMessage(id: id, role: row[1] as? String ?? "user", content: row[2] as? String ?? "", reasoning: row[3] as? String ?? "")
-            m.stats = row[4] as? String
-            m.error = row[5] as? String
-            m.usage = (row[6] as? String).flatMap { try? JSONDecoder().decode(UsageRecord.self, from: Data($0.utf8)) }
-            m.attachments = byMessage[id.uuidString] ?? []
-            return m
-        }
-    }
-
-    static func writeChat(_ c: Chat, pos: Int) {
-        Database.shared.transaction { writeChat(c, pos: pos, tx: $0) }
-    }
-
-    static func writeChat(_ c: Chat, pos: Int, tx: Database) {
-        tx.writeNow("""
-        INSERT INTO chats(id, title, model, profile, system, updated, effort, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, profile = excluded.profile,
-               system = excluded.system, updated = excluded.updated, effort = excluded.effort, pos = excluded.pos
-        """, [c.id.uuidString, c.title, c.model, c.profile.map { $0.uuidString }, c.system,
-              c.updated.timeIntervalSince1970, c.effort, pos])
-    }
-
-    /// Rewrites a dirty chat's message rows: changed or new rows only, attachment blobs skipped when
-    /// they're already on disk (an attachment never changes once sent), dropped messages deleted.
-    static func writeChatMessages(_ c: Chat) {
-        Database.shared.transaction { tx in
-            let keep = Set(c.messages.map { $0.id.uuidString })
-            for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
-                guard let id = row[0] as? String, !keep.contains(id) else { continue }
-                tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
-                tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
-            }
-            let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
-            for (seq, m) in c.messages.enumerated() {
-                tx.writeNow("""
-                INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
-                       reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
-                """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
-                      m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
-                for a in m.attachments where !stored.contains(a.id.uuidString) {
-                    let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
-                    tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
-                                [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
-                }
-            }
-        }
-    }
-
-    static func deleteChats(_ ids: Set<UUID>) {
-        Database.shared.transaction { tx in
-            for id in ids {
-                tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
-                tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
-                tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
-            }
-        }
     }
 }
 

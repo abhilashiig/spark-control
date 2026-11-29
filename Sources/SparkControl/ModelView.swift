@@ -9,6 +9,8 @@ struct ModelView: View {
     @State private var tab = Tab.configuration
     @State private var keyTarget: String?
     @State private var width: CGFloat = 1000
+    /// The model's last-24-h figures, read from the database off the body; a view body must not query sqlite.
+    @State private var day = Store.DayStats()
 
     enum Tab: String, CaseIterable { case configuration = "Configuration", api = "API", pricing = "Pricing", benchmark = "Benchmark" }
 
@@ -47,6 +49,10 @@ struct ModelView: View {
                 .frame(maxWidth: .infinity)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
             }
+        }
+        .task(id: "\(id)-\(r.wrappedValue.apiID)-\(state.requestVersion)") {
+            let model = r.wrappedValue.apiID
+            day = await Task.detached(priority: .userInitiated) { Store.dayUsage(model: model) }.value
         }
         .textFieldStyle(.plain)
         .toggleStyle(.switch)
@@ -163,7 +169,6 @@ struct ModelView: View {
     // MARK: Stats
 
     private func stats(_ r: Recipe) -> some View {
-        let day = Store.dayUsage(model: r.apiID)
         let need = state.memoryNeed(r)
         let runs = state.benchResults[r.id] ?? []
         let benching = state.bench.map { $0.recipe == r.id && $0.running } ?? false

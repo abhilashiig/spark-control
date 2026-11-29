@@ -902,8 +902,8 @@ let tapoCfg = try! JSONDecoder().decode(Config.self, from: Data(#"{"recipes":[]}
 check(!tapoCfg.tapo.enabled && tapoCfg.tapo.powerCycleDelaySeconds == 10, "old configs default TapoPlugConfig cleanly")
 
 // MARK: SQLite storage
-// Point the app's data folder at a temp dir before the database is first touched, so this never
-// reads or migrates the developer's real Application Support files.
+// Point the app's data folder at a temp dir and reopen the database there, so this never reads
+// or migrates the developer's real Application Support files.
 Store.dir = FileManager.default.temporaryDirectory.appending(path: "spark-selfcheck-\(getpid())")
 try? FileManager.default.removeItem(at: Store.dir)
 try! FileManager.default.createDirectory(at: Store.dir, withIntermediateDirectories: true)
@@ -919,6 +919,8 @@ let oldUsage = [UsageRecord(date: .now.addingTimeInterval(-3600), model: "old-m"
                             cached: 4, reasoning: 2, cost: 0.02, ttft: 1.5, decodeTime: 0.5)]
 try! oldUsage.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) + "\n" }
     .joined().write(to: Store.dir.appending(path: "usage.jsonl"), atomically: true, encoding: .utf8)
+// Opening the database is what imports them; reopen() makes that (and the temp dir) structural.
+Database.reopen()
 
 check(Store.loadConfig().gateway.port == 18099, "config.json migrates into the database")
 check(!FileManager.default.fileExists(atPath: Store.configURL.path)
@@ -953,5 +955,35 @@ check(Store.loadUsage(since: .distantPast).contains { $0.model == "m" && $0.prom
 check(Store.dayUsage(model: "m").requests == 1, "a model's 24h stats read from the request table")
 Store.resetUsage()
 check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")
+
+// Chats: metadata and messages/attachments in the database, images as raw blobs, cascade deletes.
+let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9])
+let chatID = UUID(), msgID = UUID(), imageID = UUID(), textID = UUID()
+var savedChat = Chat(id: chatID, title: "Screens", model: "m")
+savedChat.messages = [ChatMessage(id: msgID, role: "user", content: "look",
+    attachments: [
+        ChatAttachment(id: imageID, name: "shot.jpg", kind: .image, mime: "image/jpeg", payload: jpeg.base64EncodedString()),
+        ChatAttachment(id: textID, name: "note.txt", kind: .text, payload: "hello there"),
+    ])]
+Store.writeChat(savedChat, pos: 0)
+Store.writeChatMessages(savedChat)
+check(Store.chatMetadatas().map(\.id) == [chatID], "a chat's metadata round-trips")
+var back = Store.chatMessages(chatID)
+check(back.count == 1 && back[0].id == msgID && back[0].content == "look"
+      && back[0].attachments.count == 2, "messages round-trip with both attachments")
+let image = back[0].attachments.first { $0.kind == .image }
+check(image?.payload == jpeg.base64EncodedString(), "an image attachment survives the raw-blob round trip")
+check(back[0].attachments.first { $0.kind == .text }?.payload == "hello there", "a text attachment round-trips")
+// Images are stored as bytes, not base64: the blob is the image, ~25% smaller than the payload string.
+let storedBytes = Database.shared.scalar("SELECT data FROM attachments WHERE id = ?", [imageID.uuidString]) as? Data
+check(storedBytes == jpeg, "attachments are stored as raw bytes, not base64")
+// Editing (here: dropping the message) rewrites only that chat, and deleted messages lose their uploads.
+savedChat.messages = []
+Store.writeChatMessages(savedChat)
+check(Store.chatMessages(chatID).isEmpty, "deleted messages are dropped from the database")
+check(Database.shared.scalar("SELECT COUNT(*) FROM attachments") as? Int == 0, "a deleted message takes its attachments with it")
+Store.deleteChats([chatID])
+check(Store.chatMetadatas().isEmpty
+      && Database.shared.scalar("SELECT COUNT(*) FROM messages") as? Int == 0, "deleting a chat cascades to its history")
 
 print("All checks passed")

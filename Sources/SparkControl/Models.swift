@@ -315,6 +315,137 @@ extension SharedModels {
     }
 }
 
+// MARK: Chats
+
+struct ChatAttachment: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable { case image, text }
+    var id = UUID()
+    var name: String
+    var kind: Kind
+    var mime = "text/plain"
+    /// Base64 JPEG for images, the extracted text otherwise.
+    var payload: String
+}
+
+struct ChatMessage: Codable, Identifiable {
+    var id = UUID()
+    var role: String
+    var content = ""
+    var reasoning = ""
+    var attachments: [ChatAttachment] = []
+    var stats: String?
+    var error: String?
+    /// Replies only: what the request used, for the chat's stats.
+    var usage: UsageRecord?
+}
+
+struct Chat: Codable, Identifiable {
+    var id = UUID()
+    var title = "New Chat"
+    var model = ""
+    var profile: UUID?
+    /// Extra instructions for this chat, sent after the profile's prompt.
+    var system = ""
+    var messages: [ChatMessage] = []
+    var updated = Date()
+    /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
+    var effort: String?
+}
+
+extension Store {
+    /// Chat rows without messages; a chat's history is read when it first opens.
+    static func chatMetadatas() -> [Chat] {
+        Database.shared.rows("SELECT id, title, model, profile, system, updated, effort FROM chats ORDER BY pos").compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var c = Chat()
+            c.id = id
+            c.title = row[1] as? String ?? "New Chat"
+            c.model = row[2] as? String ?? ""
+            c.profile = (row[3] as? String).flatMap { UUID(uuidString: $0) }
+            c.system = row[4] as? String ?? ""
+            c.updated = Date(timeIntervalSince1970: row[5] as? Double ?? 0)
+            c.effort = row[6] as? String
+            return c
+        }
+    }
+
+    static func chatMessages(_ id: UUID) -> [ChatMessage] {
+        let atts = Database.shared.rows("""
+        SELECT a.id, a.message_id, a.name, a.kind, a.mime, a.data FROM attachments a
+        JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.rowid
+        """, [id.uuidString])
+        var byMessage: [String: [ChatAttachment]] = [:]
+        for a in atts {
+            let kind = ChatAttachment.Kind(rawValue: a[3] as? String ?? "text") ?? .text
+            let raw = a[5] as? Data ?? Data()
+            let att = ChatAttachment(id: UUID(uuidString: a[0] as? String ?? "") ?? UUID(),
+                                     name: a[2] as? String ?? "", kind: kind, mime: a[4] as? String ?? "text/plain",
+                                     // Images are stored as raw JPEG bytes; text as UTF-8. Neither carries base64's 33% bloat.
+                                     payload: kind == .image ? raw.base64EncodedString() : String(decoding: raw, as: UTF8.self))
+            byMessage[a[1] as? String ?? "", default: []].append(att)
+        }
+        return Database.shared.rows("SELECT id, role, content, reasoning, stats, error, usage FROM messages WHERE chat_id = ? ORDER BY seq", [id.uuidString]).compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var m = ChatMessage(id: id, role: row[1] as? String ?? "user", content: row[2] as? String ?? "", reasoning: row[3] as? String ?? "")
+            m.stats = row[4] as? String
+            m.error = row[5] as? String
+            m.usage = (row[6] as? String).flatMap { try? JSONDecoder().decode(UsageRecord.self, from: Data($0.utf8)) }
+            m.attachments = byMessage[id.uuidString] ?? []
+            return m
+        }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int) {
+        Database.shared.transaction { writeChat(c, pos: pos, tx: $0) }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int, tx: Database) {
+        tx.writeNow("""
+        INSERT INTO chats(id, title, model, profile, system, updated, effort, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, profile = excluded.profile,
+               system = excluded.system, updated = excluded.updated, effort = excluded.effort, pos = excluded.pos
+        """, [c.id.uuidString, c.title, c.model, c.profile.map { $0.uuidString }, c.system,
+              c.updated.timeIntervalSince1970, c.effort, pos])
+    }
+
+    /// Rewrites a dirty chat's message rows: changed or new rows only, attachment blobs skipped when
+    /// they're already on disk (an attachment never changes once sent), dropped messages deleted.
+    static func writeChatMessages(_ c: Chat) {
+        Database.shared.transaction { tx in
+            let keep = Set(c.messages.map { $0.id.uuidString })
+            for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
+                guard let id = row[0] as? String, !keep.contains(id) else { continue }
+                tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
+                tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
+            }
+            let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
+            for (seq, m) in c.messages.enumerated() {
+                tx.writeNow("""
+                INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
+                       reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
+                """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
+                      m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
+                for a in m.attachments where !stored.contains(a.id.uuidString) {
+                    let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
+                    tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
+                                [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
+                }
+            }
+        }
+    }
+
+    static func deleteChats(_ ids: Set<UUID>) {
+        Database.shared.transaction { tx in
+            for id in ids {
+                tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
+                tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
+                tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
+            }
+        }
+    }
+}
+
 struct UsageRecord: Codable {
     var date: Date
     var model: String
@@ -502,7 +633,15 @@ enum Store {
     }
 
     /// The 24 h figures on a model's page, straight from the table so startup and rendering stay cheap.
-    static func dayUsage(model: String) -> (requests: Int, prompt: Int, cost: Double, topClient: String?) {
+    /// A model's last-24-h figures, straight from the request table so the model page never loads history into memory.
+    struct DayStats: Equatable {
+        var requests = 0
+        var prompt = 0
+        var cost = 0.0
+        var topClient: String?
+    }
+
+    static func dayUsage(model: String) -> DayStats {
         let since = Date.now.addingTimeInterval(-86_400).timeIntervalSince1970
         let totals = Database.shared.first("""
         SELECT COUNT(*), COALESCE(SUM(prompt), 0), COALESCE(SUM(cost), 0)
@@ -512,12 +651,14 @@ enum Store {
         SELECT client FROM requests WHERE model = ? AND date >= ? AND (prompt > 0 OR completion > 0) AND client <> ''
         GROUP BY client ORDER BY COUNT(*) DESC LIMIT 1
         """, [model, since]) as? String
-        return (totals[0] as? Int ?? 0, totals[1] as? Int ?? 0, totals[2] as? Double ?? 0, top)
+        return DayStats(requests: totals[0] as? Int ?? 0, prompt: totals[1] as? Int ?? 0,
+                        cost: totals[2] as? Double ?? 0, topClient: top)
     }
 
     /// "Reset usage": the request history is the usage history now, so this clears both views.
+    /// Queued, not synchronous: the reload on the same queue waits for it, and the UI shouldn't fsync a 50k delete.
     static func resetUsage() {
-        Database.shared.run("DELETE FROM requests")
+        Database.shared.runLater("DELETE FROM requests", [])
     }
 
     // MARK: Benchmarks

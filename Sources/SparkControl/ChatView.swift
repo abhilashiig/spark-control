@@ -59,25 +59,11 @@ final class ChatStore {
     }()
 
     init() {
-        Self.migrateJSONFile()
-        chats = Store.chatMetadatas()
+        chats = Store.chatMetadatas() // opens the database, which imports any chats.json first
         selection = chats.first?.id
         if let selection { ensureLoaded(selection) } // observers don't fire for init assignments
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if self?.saveTask != nil { self?.flush() } }
-        }
-    }
-
-    /// Import an existing chats.json once, keeping it next to the database as a backup.
-    private static func migrateJSONFile() {
-        let db = Database.shared
-        guard db.kvGet("migrated_chats") == nil else { return }
-        db.kvSet("migrated_chats", "1")
-        guard let data = db.takeJSONFile("chats.json"),
-              let old = try? JSONDecoder().decode([Chat].self, from: data) else { return }
-        for (pos, c) in old.enumerated() {
-            Store.writeChat(c, pos: pos) // the chat row ignores messages; they go in below
-            Store.writeChatMessages(c)
         }
     }
 

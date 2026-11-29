@@ -90,15 +90,24 @@ final class Database {
         return row.isEmpty ? nil : row[0]
     }
 
-    /// All of `body` commits atomically; a statement failure inside it rolls the whole thing back.
+    /// All of `body` commits atomically and reports whether it did; a statement failure inside it
+    /// rolls the whole thing back, as does a failed COMMIT (which would otherwise strand the
+    /// connection mid-transaction, quietly poisoning every write after it).
     /// `body` runs on the database queue, so use `writeNow`/`queryNow` there.
-    func transaction(_ body: (Database) -> Void) {
-        queue.sync {
-            guard execStatement("BEGIN IMMEDIATE", []) else { return }
-            bodyError = false
-            body(self)
-            if bodyError { execStatement("ROLLBACK", []) } else { _ = execStatement("COMMIT", []) }
+    @discardableResult
+    func transaction(_ body: (Database) -> Void) -> Bool { queue.sync { transactionNow(body) } }
+
+    /// The work of `transaction`, for callers already on the database queue (`openAndMigrate`); `transaction` there would deadlock.
+    @discardableResult
+    func transactionNow(_ body: (Database) -> Void) -> Bool {
+        guard execStatement("BEGIN IMMEDIATE", []) else { return false }
+        bodyError = false
+        body(self)
+        if bodyError || !execStatement("COMMIT", []) {
+            execStatement("ROLLBACK", []) // never leave the connection mid-transaction: every later BEGIN would fail
+            return false
         }
+        return true
     }
 
     /// Set when a statement fails inside the current transaction so `transaction` can roll back.
@@ -117,16 +126,25 @@ final class Database {
     func flush() { queue.sync {} }
 
     /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals. Both sweeps ride the date index (no full-body scan).
+    /// before their stats so history keeps its totals. Each sweep seeks a date threshold through
+    /// the index and costs nothing while nothing is past the cap.
     func pruneRequestsSoon() {
         queue.async {
             self.writesSincePrune += 1
             guard self.writesSincePrune >= 64 else { return }
             self.writesSincePrune = 0
-            // Keep the newest 50,000 requests' stats.
-            self.execWrite("DELETE FROM requests WHERE rowid NOT IN (SELECT rowid FROM requests ORDER BY date DESC, rowid DESC LIMIT 50000)", [])
-            // And bodies only for the newest few thousand; older requests keep their stats but drop the (up to 1 MB) body.
-            self.execWrite("UPDATE requests SET body = NULL WHERE body IS NOT NULL AND rowid NOT IN (SELECT rowid FROM requests WHERE body IS NOT NULL ORDER BY date DESC, rowid DESC LIMIT 4000)", [])
+            // Stats: the newest 50,000 requests are kept.
+            self.execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
+            // Bodies: only the newest few thousand, and no more than ~128 MB of them; older ones
+            // keep their stats. The window sees at most `bodyKept` rows, so it never scans the table.
+            self.execWrite("""
+            UPDATE requests SET body = NULL WHERE body IS NOT NULL AND (
+                date < (SELECT date FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 1 OFFSET 2000)
+                OR rowid IN (SELECT rowid FROM (
+                    SELECT rowid, SUM(LENGTH(body)) OVER (ORDER BY date DESC) AS kept
+                    FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 2000)
+                    WHERE kept > 128 * 1024 * 1024));
+            """, [])
         }
     }
 
@@ -140,10 +158,15 @@ final class Database {
         runLater("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
     }
 
-    /// Read an old local JSON file once and move it aside as a backup; nil when there wasn't one.
-    func takeJSONFile(_ name: String) -> Data? {
+    /// Read an old local JSON file without consuming it; nil when there isn't one.
+    func peekJSONFile(_ name: String) -> Data? {
+        try? Data(contentsOf: Store.dir.appending(path: name))
+    }
+
+    /// Move an imported (or unreadable) old JSON file aside as a backup, never delete it.
+    func retireJSONFile(_ name: String) {
         let url = Store.dir.appending(path: name)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
         var backup = Store.dir.appending(path: name + ".migrated")
         if FileManager.default.fileExists(atPath: backup.path) {
             backup = Store.dir.appending(path: "\(name).migrated-\(Int(Date().timeIntervalSince1970))")
@@ -151,6 +174,12 @@ final class Database {
         if (try? FileManager.default.moveItem(at: url, to: backup)) == nil {
             try? FileManager.default.removeItem(at: url)
         }
+    }
+
+    /// Read an old local JSON file once and move it aside as a backup; nil when there wasn't one.
+    func takeJSONFile(_ name: String) -> Data? {
+        guard let data = peekJSONFile(name) else { return nil }
+        retireJSONFile(name)
         return data
     }
 

@@ -325,6 +325,25 @@ struct ChatAttachment: Codable, Identifiable, Hashable {
     var mime = "text/plain"
     /// Base64 JPEG for images, the extracted text otherwise.
     var payload: String
+
+    init(id: UUID = UUID(), name: String, kind: Kind, mime: String = "text/plain", payload: String) {
+        self.id = id
+        self.name = name
+        self.kind = kind
+        self.mime = mime
+        self.payload = payload
+    }
+
+    // See "Tolerant decoding" below: an older chats.json can't fail on keys added since.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ChatAttachment(name: "", kind: .text, payload: "")
+        id = try c.value(.id, or: d.id)
+        name = try c.value(.name, or: d.name)
+        kind = try c.value(.kind, or: d.kind)
+        mime = try c.value(.mime, or: d.mime)
+        payload = try c.value(.payload, or: d.payload)
+    }
 }
 
 struct ChatMessage: Codable, Identifiable {
@@ -337,6 +356,31 @@ struct ChatMessage: Codable, Identifiable {
     var error: String?
     /// Replies only: what the request used, for the chat's stats.
     var usage: UsageRecord?
+
+    init(id: UUID = UUID(), role: String, content: String = "", reasoning: String = "",
+         attachments: [ChatAttachment] = [], stats: String? = nil, error: String? = nil, usage: UsageRecord? = nil) {
+        self.id = id
+        self.role = role
+        self.content = content
+        self.reasoning = reasoning
+        self.attachments = attachments
+        self.stats = stats
+        self.error = error
+        self.usage = usage
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ChatMessage(role: "")
+        id = try c.value(.id, or: d.id)
+        role = try c.value(.role, or: d.role)
+        content = try c.value(.content, or: d.content)
+        reasoning = try c.value(.reasoning, or: d.reasoning)
+        attachments = try c.value(.attachments, or: d.attachments)
+        stats = try c.decodeIfPresent(String.self, forKey: .stats)
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+        usage = try c.decodeIfPresent(UsageRecord.self, forKey: .usage)
+    }
 }
 
 struct Chat: Codable, Identifiable {
@@ -350,6 +394,31 @@ struct Chat: Codable, Identifiable {
     var updated = Date()
     /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
     var effort: String?
+
+    init(id: UUID = UUID(), title: String = "New Chat", model: String = "", profile: UUID? = nil,
+         system: String = "", messages: [ChatMessage] = [], updated: Date = Date(), effort: String? = nil) {
+        self.id = id
+        self.title = title
+        self.model = model
+        self.profile = profile
+        self.system = system
+        self.messages = messages
+        self.updated = updated
+        self.effort = effort
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = Chat()
+        id = try c.value(.id, or: d.id)
+        title = try c.value(.title, or: d.title)
+        model = try c.value(.model, or: d.model)
+        profile = try c.decodeIfPresent(UUID.self, forKey: .profile)
+        system = try c.value(.system, or: d.system)
+        messages = try c.value(.messages, or: d.messages)
+        updated = try c.value(.updated, or: d.updated)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+    }
 }
 
 extension Store {
@@ -408,29 +477,32 @@ extension Store {
               c.updated.timeIntervalSince1970, c.effort, pos])
     }
 
-    /// Rewrites a dirty chat's message rows: changed or new rows only, attachment blobs skipped when
-    /// they're already on disk (an attachment never changes once sent), dropped messages deleted.
+    /// Persists a dirty chat's messages: every message row is re-upserted (small text; the chat is
+    /// the unit of change), but attachment blobs are only written when their row is new — an
+    /// attachment never changes once sent — and dropped messages lose their uploads.
     static func writeChatMessages(_ c: Chat) {
-        Database.shared.transaction { tx in
-            let keep = Set(c.messages.map { $0.id.uuidString })
-            for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
-                guard let id = row[0] as? String, !keep.contains(id) else { continue }
-                tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
-                tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
-            }
-            let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
-            for (seq, m) in c.messages.enumerated() {
-                tx.writeNow("""
-                INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
-                       reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
-                """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
-                      m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
-                for a in m.attachments where !stored.contains(a.id.uuidString) {
-                    let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
-                    tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
-                                [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
-                }
+        Database.shared.transaction { writeChatMessages(c, tx: $0) }
+    }
+
+    static func writeChatMessages(_ c: Chat, tx: Database) {
+        let keep = Set(c.messages.map { $0.id.uuidString })
+        for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
+            guard let id = row[0] as? String, !keep.contains(id) else { continue }
+            tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
+            tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
+        }
+        let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
+        for (seq, m) in c.messages.enumerated() {
+            tx.writeNow("""
+            INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
+                   reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
+            """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
+                  m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
+            for a in m.attachments where !stored.contains(a.id.uuidString) {
+                let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
+                tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
+                            [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
             }
         }
     }
@@ -505,29 +577,68 @@ enum Store {
     }()
     static var configURL: URL { dir.appending(path: "config.json") }
 
-    /// Move everything the old JSON files hold into the database, once, keeping backups.
-    /// Called by `Database` right after it opens, on the database queue; harmless later (the files are gone).
+    /// Move everything the old JSON files hold into the database, once. The backup move and the
+    /// "done" marker happen only after the data has committed, so a bad file or a crash mid-import
+    /// costs nothing: the next launch retries from the still-present original.
+    /// Called by `Database` right after it opens, on the database queue.
     static func migrateJSONFiles(_ db: Database) {
-        if db.kvGetNow("config") == nil, let data = db.takeJSONFile("config.json"),
-           (try? JSONDecoder().decode(Config.self, from: data)) != nil {
-            db.kvSetNow("config", String(decoding: data, as: UTF8.self))
+        if db.kvGetNow("config") == nil, let data = db.peekJSONFile("config.json") {
+            // Decode first: an unreadable config is retired like the old load used to set it aside, never imported.
+            if (try? JSONDecoder().decode(Config.self, from: data)) != nil {
+                db.kvSetNow("config", String(decoding: data, as: UTF8.self))
+            }
+            db.retireJSONFile("config.json")
         }
-        if db.kvGetNow("benchmarks") == nil, let data = db.takeJSONFile("benchmarks.json") {
+        if db.kvGetNow("benchmarks") == nil, let data = db.peekJSONFile("benchmarks.json"),
+           (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: data)) != nil {
             db.kvSetNow("benchmarks", String(decoding: data, as: UTF8.self))
+            db.retireJSONFile("benchmarks.json")
         }
-        if db.kvGetNow("migrated_usage") == nil, let text = db.takeJSONFile("usage.jsonl").map({ String(decoding: $0, as: UTF8.self) }) {
-            db.kvSetNow("migrated_usage", "1")
+        if db.kvGetNow("migrated_usage") == nil, let data = db.peekJSONFile("usage.jsonl") {
             let d = JSONDecoder()
-            db.writeNow("BEGIN IMMEDIATE")
-            for line in text.split(separator: "\n") {
-                guard let r = try? d.decode(UsageRecord.self, from: Data(line.utf8)) else { continue }
-                db.writeNow("""
+            let committed = db.transactionNow { tx in
+                for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                    guard let r = try? d.decode(UsageRecord.self, from: Data(line.utf8)) else { continue }
+                    tx.writeNow("""
                     INSERT INTO requests(id, date, model, client, status, prompt, completion, cached, reasoning, cost, ttft, decode_time, usage_only)
                     VALUES(?, ?, ?, ?, 200, ?, ?, ?, ?, ?, ?, ?, 1)
                     """, [UUID().uuidString, r.date.timeIntervalSince1970, r.model, r.client ?? "",
                           r.prompt, r.completion, r.cached ?? 0, r.reasoning ?? 0, r.cost, r.ttft, r.decodeTime])
+                }
             }
-            db.writeNow("COMMIT")
+            if committed {
+                db.kvSetNow("migrated_usage", "1")
+                db.retireJSONFile("usage.jsonl")
+            } else {
+                NSLog("Spark Control: importing usage.jsonl failed; will retry next launch")
+            }
+        }
+        if db.kvGetNow("migrated_chats") == nil, let data = db.peekJSONFile("chats.json") {
+            if let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] {
+                // Element by element: one undecodable chat must not cost the user every other chat.
+                let chats = items.compactMap { obj in
+                    (try? JSONDecoder().decode(Chat.self, from: (try? JSONSerialization.data(withJSONObject: obj)) ?? Data()))
+                }
+                if chats.count < items.count {
+                    NSLog("Spark Control: chats.json: skipped \(items.count - chats.count) unreadable chat(s)")
+                }
+                let committed = db.transactionNow { tx in
+                    for (pos, c) in chats.enumerated() {
+                        writeChat(c, pos: pos, tx: tx)
+                        writeChatMessages(c, tx: tx)
+                    }
+                }
+                if committed {
+                    db.kvSetNow("migrated_chats", "1")
+                    db.retireJSONFile("chats.json")
+                } else {
+                    NSLog("Spark Control: importing chats.json failed; will retry next launch")
+                }
+            } else {
+                // Not JSON at all: set aside like the old config path did, rather than retry forever.
+                db.kvSetNow("migrated_chats", "1")
+                db.retireJSONFile("chats.json")
+            }
         }
     }
 
@@ -632,7 +743,6 @@ enum Store {
         }
     }
 
-    /// The 24 h figures on a model's page, straight from the table so startup and rendering stay cheap.
     /// A model's last-24-h figures, straight from the request table so the model page never loads history into memory.
     struct DayStats: Equatable {
         var requests = 0

@@ -919,6 +919,9 @@ let oldUsage = [UsageRecord(date: .now.addingTimeInterval(-3600), model: "old-m"
                             cached: 4, reasoning: 2, cost: 0.02, ttft: 1.5, decodeTime: 0.5)]
 try! oldUsage.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) + "\n" }
     .joined().write(to: Store.dir.appending(path: "usage.jsonl"), atomically: true, encoding: .utf8)
+let migratedChatID = UUID(), migratedMsgID = UUID()
+try! #"[{"id":"\#(migratedChatID.uuidString)","title":"Old chat","model":"m","messages":[{"id":"\#(migratedMsgID.uuidString)","role":"user","content":"from json"}],"updated":700000000.0},{"title":5}]"#
+    .write(to: Store.dir.appending(path: "chats.json"), atomically: true, encoding: .utf8)
 // Opening the database is what imports them; reopen() makes that (and the temp dir) structural.
 Database.reopen()
 
@@ -929,6 +932,11 @@ check(!FileManager.default.fileExists(atPath: Store.configURL.path)
 check(Store.loadBenchmarks()[benchID] != nil, "benchmarks.json migrates into the database")
 check(Store.loadUsage(since: .distantPast).count == 2, "usage.jsonl history migrates into the database")
 check(Store.loadRequests().isEmpty, "migrated usage rows stay out of the Requests list")
+check(Store.chatMetadatas().map(\.id) == [migratedChatID],
+      "chats.json imports chat by chat: the unreadable one is skipped, not fatal")
+check(Store.chatMessages(migratedChatID).map(\.content) == ["from json"], "imported chats keep their messages")
+check(FileManager.default.fileExists(atPath: Store.dir.appending(path: "chats.json.migrated").path),
+      "the imported chats.json is kept as a backup")
 
 // …and from then on the database is the only store: saves round-trip, files never reappear.
 var cfg = Store.loadConfig()
@@ -957,6 +965,7 @@ Store.resetUsage()
 check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")
 
 // Chats: metadata and messages/attachments in the database, images as raw blobs, cascade deletes.
+Store.deleteChats([migratedChatID]) // keep the list for just this section's chat
 let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9])
 let chatID = UUID(), msgID = UUID(), imageID = UUID(), textID = UUID()
 var savedChat = Chat(id: chatID, title: "Screens", model: "m")

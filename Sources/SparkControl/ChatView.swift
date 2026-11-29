@@ -67,17 +67,23 @@ enum ThinkingEffort: String, CaseIterable, Identifiable {
     }
 }
 
-/// Chats live in chats.json next to the config. They go through the local gateway, so model
-/// switching, parameter rules, usage and speed stats all apply exactly as for any other client.
+/// Chats live in the app's SQLite database: one row per chat, one per message, attachments as raw
+/// blobs. They go through the local gateway, so model switching, parameter rules, usage and speed
+/// stats all apply exactly as for any other client.
 @MainActor @Observable
 final class ChatStore {
     var chats: [Chat]
-    var selection: UUID?
+    var selection: UUID? {
+        didSet { if let selection, selection != oldValue { ensureLoaded(selection) } }
+    }
     /// Chats with a request in flight; several at once.
     var streaming: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
-    static let url = Store.dir.appending(path: "chats.json")
+    /// Chats whose messages are in memory; the list itself only carries metadata until a chat opens.
+    @ObservationIgnored private var loaded: Set<UUID> = []
+    /// Chats whose messages changed since the last flush; metadata always saves with the list.
+    @ObservationIgnored private var contentDirty: Set<UUID> = []
     private static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.timeoutIntervalForRequest = 900 // model switches and long prefills can take minutes
@@ -86,15 +92,40 @@ final class ChatStore {
     }()
 
     init() {
-        // ponytail: one JSON file with images inline; fine for personal use, move attachments to files if it grows large.
-        chats = (try? JSONDecoder().decode([Chat].self, from: Data(contentsOf: Self.url))) ?? []
+        Self.migrateJSONFile()
+        chats = Store.chatMetadatas()
         selection = chats.first?.id
+        if let selection { ensureLoaded(selection) } // observers don't fire for init assignments
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { if self?.saveTask != nil { self?.flush() } }
         }
     }
 
-    /// Debounced: the chat-instructions editor saves per keystroke, and chats.json carries every attachment inline.
+    /// Import an existing chats.json once, keeping it next to the database as a backup.
+    private static func migrateJSONFile() {
+        let db = Database.shared
+        guard db.kvGet("migrated_chats") == nil else { return }
+        db.kvSet("migrated_chats", "1")
+        guard let data = db.takeJSONFile("chats.json"),
+              let old = try? JSONDecoder().decode([Chat].self, from: data) else { return }
+        for (pos, c) in old.enumerated() {
+            Store.writeChat(c, pos: pos) // the chat row ignores messages; they go in below
+            Store.writeChatMessages(c)
+        }
+    }
+
+    /// Loads a chat's messages and attachments on first open; after that they stay in memory.
+    /// Returns false only for an unknown id, so callers can guard on it.
+    @discardableResult
+    func ensureLoaded(_ id: UUID) -> Bool {
+        guard index(id) != nil else { return false }
+        guard !loaded.contains(id) else { return true }
+        loaded.insert(id)
+        chats[index(id)!].messages = Store.chatMessages(id)
+        return true
+    }
+
+    /// Debounced: the chat-instructions editor saves per keystroke, so writes wait for a quiet moment.
     func save() {
         saveTask?.cancel()
         saveTask = Task { try? await Task.sleep(for: .milliseconds(500)); if !Task.isCancelled { flush() } }
@@ -103,7 +134,13 @@ final class ChatStore {
     func flush() {
         saveTask?.cancel()
         saveTask = nil
-        try? JSONEncoder().encode(chats).write(to: Self.url, options: .atomic)
+        // Metadata (title, order, settings) for every chat; message rows only for the ones that changed.
+        let content = contentDirty.intersection(loaded)
+        Database.shared.transaction { tx in
+            for (pos, c) in chats.enumerated() { Store.writeChat(c, pos: pos, tx: tx) }
+        }
+        for id in content { if let i = index(id) { Store.writeChatMessages(chats[i]) } }
+        contentDirty.removeAll()
     }
     func index(_ id: UUID) -> Int? { chats.firstIndex { $0.id == id } }
 
@@ -113,18 +150,22 @@ final class ChatStore {
         let profile = chats.first?.profile.flatMap { p in profiles.contains { $0.id == p } ? p : nil } ?? profiles.first?.id
         let c = Chat(model: model, profile: profile)
         chats.insert(c, at: 0)
+        loaded.insert(c.id) // a fresh chat has no history to read
         selection = c.id
         save()
         return c.id
     }
 
-    /// Attachments are stored inline in chats.json, so removing a chat removes its uploads too.
+    /// Attachments hang off their message, which hangs off the chat, so removing a chat removes its uploads too.
     func delete(_ ids: Set<UUID>) {
         for id in ids { stop(id) }
         chats.removeAll { ids.contains($0.id) }
+        loaded.subtract(ids)
+        contentDirty.subtract(ids)
         Thumbnails.cache = [:]
+        Store.deleteChats(ids)
         if let s = selection, ids.contains(s) { selection = chats.first?.id }
-        save()
+        save() // the surviving chats' positions change
     }
 
     func update(_ id: UUID, _ change: (inout Chat) -> Void) {
@@ -138,7 +179,7 @@ final class ChatStore {
 
     /// Replaces a sent message and everything after it, then sends the new text with its original attachments.
     func resend(_ messageID: UUID, text: String, chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard !streaming.contains(chatID), let i = index(chatID),
+        guard !streaming.contains(chatID), ensureLoaded(chatID), let i = index(chatID),
               let m = chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
         let attachments = chats[i].messages[m].attachments
         chats[i].messages.removeSubrange(m...)
@@ -146,7 +187,7 @@ final class ChatStore {
     }
 
     func send(_ text: String, attachments: [ChatAttachment], chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard let i = index(chatID), !streaming.contains(chatID) else { return }
+        guard let i = index(chatID), ensureLoaded(chatID), !streaming.contains(chatID) else { return }
         chats[i].messages.append(ChatMessage(role: "user", content: text, attachments: attachments))
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsTitle = chats[i].title == "New Chat"
@@ -159,6 +200,7 @@ final class ChatStore {
         chats[i].updated = .now
         let moved = chats.remove(at: i)
         chats.insert(moved, at: 0)
+        contentDirty.insert(chatID)
         save()
         streaming.insert(chatID)
         if needsTitle && !question.isEmpty {
@@ -244,6 +286,7 @@ final class ChatStore {
         func edit(_ change: (inout ChatMessage) -> Void) {
             guard let c = index(chatID), let m = chats[c].messages.firstIndex(where: { $0.id == replyID }) else { return }
             change(&chats[c].messages[m])
+            contentDirty.insert(chatID) // the streaming reply's rows are rewritten by the next flush
         }
         let start = Date()
         var first: Date?
@@ -365,6 +408,102 @@ final class ChatStore {
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let scaled = ctx.makeImage() else { return nil }
         return NSBitmapImageRep(cgImage: scaled).representation(using: .jpeg, properties: [.compressionFactor: 0.85])
+    }
+}
+
+// MARK: Chat storage
+
+extension Store {
+    /// Chat rows without messages; a chat's history is read when it first opens.
+    static func chatMetadatas() -> [Chat] {
+        Database.shared.rows("SELECT id, title, model, profile, system, updated, effort FROM chats ORDER BY pos").compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var c = Chat()
+            c.id = id
+            c.title = row[1] as? String ?? "New Chat"
+            c.model = row[2] as? String ?? ""
+            c.profile = (row[3] as? String).flatMap { UUID(uuidString: $0) }
+            c.system = row[4] as? String ?? ""
+            c.updated = Date(timeIntervalSince1970: row[5] as? Double ?? 0)
+            c.effort = row[6] as? String
+            return c
+        }
+    }
+
+    static func chatMessages(_ id: UUID) -> [ChatMessage] {
+        let atts = Database.shared.rows("""
+        SELECT a.id, a.message_id, a.name, a.kind, a.mime, a.data FROM attachments a
+        JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? ORDER BY a.rowid
+        """, [id.uuidString])
+        var byMessage: [String: [ChatAttachment]] = [:]
+        for a in atts {
+            let kind = ChatAttachment.Kind(rawValue: a[3] as? String ?? "text") ?? .text
+            let raw = a[5] as? Data ?? Data()
+            let att = ChatAttachment(id: UUID(uuidString: a[0] as? String ?? "") ?? UUID(),
+                                     name: a[2] as? String ?? "", kind: kind, mime: a[4] as? String ?? "text/plain",
+                                     // Images are stored as raw JPEG bytes; text as UTF-8. Neither carries base64's 33% bloat.
+                                     payload: kind == .image ? raw.base64EncodedString() : String(decoding: raw, as: UTF8.self))
+            byMessage[a[1] as? String ?? "", default: []].append(att)
+        }
+        return Database.shared.rows("SELECT id, role, content, reasoning, stats, error, usage FROM messages WHERE chat_id = ? ORDER BY seq", [id.uuidString]).compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var m = ChatMessage(id: id, role: row[1] as? String ?? "user", content: row[2] as? String ?? "", reasoning: row[3] as? String ?? "")
+            m.stats = row[4] as? String
+            m.error = row[5] as? String
+            m.usage = (row[6] as? String).flatMap { try? JSONDecoder().decode(UsageRecord.self, from: Data($0.utf8)) }
+            m.attachments = byMessage[id.uuidString] ?? []
+            return m
+        }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int) {
+        Database.shared.transaction { writeChat(c, pos: pos, tx: $0) }
+    }
+
+    static func writeChat(_ c: Chat, pos: Int, tx: Database) {
+        tx.writeNow("""
+        INSERT INTO chats(id, title, model, profile, system, updated, effort, pos) VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET title = excluded.title, model = excluded.model, profile = excluded.profile,
+               system = excluded.system, updated = excluded.updated, effort = excluded.effort, pos = excluded.pos
+        """, [c.id.uuidString, c.title, c.model, c.profile.map { $0.uuidString }, c.system,
+              c.updated.timeIntervalSince1970, c.effort, pos])
+    }
+
+    /// Rewrites a dirty chat's message rows: changed or new rows only, attachment blobs skipped when
+    /// they're already on disk (an attachment never changes once sent), dropped messages deleted.
+    static func writeChatMessages(_ c: Chat) {
+        Database.shared.transaction { tx in
+            let keep = Set(c.messages.map { $0.id.uuidString })
+            for row in tx.queryNow("SELECT id FROM messages WHERE chat_id = ?", [c.id.uuidString]) {
+                guard let id = row[0] as? String, !keep.contains(id) else { continue }
+                tx.writeNow("DELETE FROM attachments WHERE message_id = ?", [id])
+                tx.writeNow("DELETE FROM messages WHERE id = ?", [id])
+            }
+            let stored = Set(tx.queryNow("SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?", [c.id.uuidString]).compactMap { $0[0] as? String })
+            for (seq, m) in c.messages.enumerated() {
+                tx.writeNow("""
+                INSERT INTO messages(id, chat_id, seq, role, content, reasoning, stats, error, usage) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, role = excluded.role, content = excluded.content,
+                       reasoning = excluded.reasoning, stats = excluded.stats, error = excluded.error, usage = excluded.usage
+                """, [m.id.uuidString, c.id.uuidString, seq, m.role, m.content, m.reasoning, m.stats, m.error,
+                      m.usage.flatMap { (try? JSONEncoder().encode($0)).map { String(decoding: $0, as: UTF8.self) } }])
+                for a in m.attachments where !stored.contains(a.id.uuidString) {
+                    let raw = a.kind == .image ? Data(base64Encoded: a.payload) ?? Data() : Data(a.payload.utf8)
+                    tx.writeNow("INSERT INTO attachments(id, message_id, name, kind, mime, data) VALUES(?, ?, ?, ?, ?, ?)",
+                                [a.id.uuidString, m.id.uuidString, a.name, a.kind.rawValue, a.mime, raw])
+                }
+            }
+        }
+    }
+
+    static func deleteChats(_ ids: Set<UUID>) {
+        Database.shared.transaction { tx in
+            for id in ids {
+                tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
+                tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
+                tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
+            }
+        }
     }
 }
 
@@ -618,11 +757,7 @@ private struct Conversation: View {
                     }
                     Menu {
                         Button("Chat Statistics") { showStats = true }
-                        Button("Show Chat Files in Finder") {
-                            let file = ChatStore.url
-                            if FileManager.default.fileExists(atPath: file.path) { NSWorkspace.shared.activateFileViewerSelecting([file]) }
-                            else { NSWorkspace.shared.open(Store.dir) }
-                        }
+                        Button("Show Chat Files in Finder") { NSWorkspace.shared.open(Store.dir) }
                         Divider()
                         Button("Delete Chat", role: .destructive) { store.delete([chatID]) }
                         Button("Delete All Chats…", role: .destructive, action: onDeleteAll)

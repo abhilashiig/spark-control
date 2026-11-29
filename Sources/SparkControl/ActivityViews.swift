@@ -318,6 +318,9 @@ private struct RequestDetail: View {
     @State private var tab = Tab.request
     @State private var copied = false
     @State private var expanded: Set<Int> = []
+    /// Read from the database when the panel opens; bodies are never kept in the list itself.
+    /// nil either while loading or once retention has dropped an old one.
+    @State private var loadedBody: String?
 
     enum Tab: String, CaseIterable { case request = "Request", json = "JSON", response = "Response", headers = "Headers" }
 
@@ -368,6 +371,10 @@ private struct RequestDetail: View {
             }
         }
         .onChange(of: entry.id) { expanded = [] }
+        .task(id: entry.id) {
+            let id = entry.id
+            loadedBody = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
+        }
     }
 
     private var timing: some View {
@@ -447,7 +454,7 @@ private struct RequestDetail: View {
                     Spacer(minLength: 8)
                     Button(copied ? "Copied" : "Copy as cURL") {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(curl(e), forType: .string)
+                        NSPasteboard.general.setString(curl(e, body: loadedBody ?? ""), forType: .string)
                         copied = true
                         Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
                     }
@@ -456,7 +463,7 @@ private struct RequestDetail: View {
                 }
                 .font(.system(size: 12))
             }
-            let obj = (try? JSONSerialization.jsonObject(with: Data(e.forwarded.utf8))) as? [String: Any]
+            let obj = (try? JSONSerialization.jsonObject(with: Data((loadedBody ?? "").utf8))) as? [String: Any]
             let messages = obj.map(Transform.messages) ?? []
             if tab == .request, let obj, !messages.isEmpty {
                 conversation(obj, messages)
@@ -535,9 +542,10 @@ private struct RequestDetail: View {
     private func text(_ e: RequestEntry, _ tab: Tab) -> String {
         switch tab {
         case .request, .json:
-            if e.forwarded.isEmpty && e.method != "GET" { return "(not kept, older requests drop their body to save memory)" }
-            let cut = e.forwarded.utf8.count >= (1 << 20) - 3  // kept bodies stop at 1 MB
-            return (cut ? "(over 1 MB, only the first 1 MB was kept)\n\n" : "") + Self.pretty(e.forwarded)
+            let body: String? = loadedBody ?? (e.method == "GET" ? "" : nil)
+            guard let body else { return "(not kept, older requests drop their body to save disk)" }
+            let cut = body.utf8.count >= (1 << 20) - 3 // kept bodies stop at 1 MB
+            return (cut ? "(over 1 MB, only the first 1 MB was kept)\n\n" : "") + Self.pretty(body)
         case .response:
             // Only the outcome is kept, not the reply body.
             var lines = ["status: \(e.status == 0 ? "in progress" : String(e.status))"]
@@ -553,9 +561,9 @@ private struct RequestDetail: View {
         }
     }
 
-    private func curl(_ e: RequestEntry) -> String {
+    private func curl(_ e: RequestEntry, body: String) -> String {
         // The forwarded body names the backend model; the gateway only knows the API name.
-        var json = e.forwarded
+        var json = body
         if var obj = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any], obj["model"] != nil {
             obj["model"] = e.model
             if let data = try? JSONSerialization.data(withJSONObject: obj) { json = String(decoding: data, as: UTF8.self) }
@@ -677,6 +685,8 @@ struct UsageView: View {
     @Environment(AppState.self) private var state
     @State private var period = Period.day
     @State private var confirmReset = false
+    /// Read from the database for the chosen period; the app never keeps the whole history in memory.
+    @State private var records: [UsageRecord] = []
 
     enum Period: String, CaseIterable, Identifiable {
         case fourHours = "4h", day = "24h", week = "Week", month = "Month", year = "Year", all = "All"
@@ -749,7 +759,6 @@ struct UsageView: View {
     }
 
     var body: some View {
-        let records = state.usage.filter { $0.date >= period.since }
         let rows = Dictionary(grouping: records, by: \.model)
             .map { Stats(model: $0.key, $0.value) }
             .sorted { ($0.cost, $0.requests) > ($1.cost, $1.requests) }
@@ -784,10 +793,14 @@ struct UsageView: View {
             }
         }
         .background(Color.pageBackground)
+        .task(id: "\(period.rawValue)-\(state.requestVersion)") {
+            let since = period.since
+            records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+        }
         .confirmationDialog("Reset all usage history?", isPresented: $confirmReset) {
             Button("Reset", role: .destructive) { state.resetUsage() }
         } message: {
-            Text("Deletes the usage history on this Mac.")
+            Text("Deletes the request and usage history on this Mac.")
         }
     }
 
@@ -1012,7 +1025,7 @@ struct UsageView: View {
             Spacer()
             Button("Reset…") { confirmReset = true }
                 .buttonStyle(PillButtonStyle(tint: .danger))
-                .disabled(state.usage.isEmpty)
+                .disabled(records.isEmpty)
         }
         .padding(16)
         .background(Color.danger.opacity(0.04), in: RoundedRectangle(cornerRadius: .corner(14), style: .continuous))

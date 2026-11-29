@@ -901,4 +901,57 @@ check(tapoCMAC.map { String(format: "%02x", $0) }.joined() == "bb1d6929e95937287
 let tapoCfg = try! JSONDecoder().decode(Config.self, from: Data(#"{"recipes":[]}"#.utf8))
 check(!tapoCfg.tapo.enabled && tapoCfg.tapo.powerCycleDelaySeconds == 10, "old configs default TapoPlugConfig cleanly")
 
+// MARK: SQLite storage
+// Point the app's data folder at a temp dir before the database is first touched, so this never
+// reads or migrates the developer's real Application Support files.
+Store.dir = FileManager.default.temporaryDirectory.appending(path: "spark-selfcheck-\(getpid())")
+try? FileManager.default.removeItem(at: Store.dir)
+try! FileManager.default.createDirectory(at: Store.dir, withIntermediateDirectories: true)
+
+// The one-time migration finds whatever the old JSON files left behind…
+let migratedConfig = #"{"recipes":[{"name":"Migrated","startCommand":"s","stopCommand":"t"}],"gateway":{"port":18099}}"#
+try! migratedConfig.write(to: Store.configURL, atomically: true, encoding: .utf8)
+let benchID = UUID()
+try! JSONEncoder().encode([benchID: [Benchmark.Result]()] as [UUID: [Benchmark.Result]]).write(to: Store.dir.appending(path: "benchmarks.json"))
+let oldUsage = [UsageRecord(date: .now.addingTimeInterval(-3600), model: "old-m", client: "Kilo", prompt: 10, completion: 5,
+                            cached: nil, reasoning: nil, cost: 0.01, ttft: nil, decodeTime: nil),
+                UsageRecord(date: .now, model: "old-m", client: nil, prompt: 20, completion: 7,
+                            cached: 4, reasoning: 2, cost: 0.02, ttft: 1.5, decodeTime: 0.5)]
+try! oldUsage.map { String(decoding: try! JSONEncoder().encode($0), as: UTF8.self) + "\n" }
+    .joined().write(to: Store.dir.appending(path: "usage.jsonl"), atomically: true, encoding: .utf8)
+
+check(Store.loadConfig().gateway.port == 18099, "config.json migrates into the database")
+check(!FileManager.default.fileExists(atPath: Store.configURL.path)
+      && FileManager.default.fileExists(atPath: Store.dir.appending(path: "config.json.migrated").path),
+      "the old config.json is kept as a backup, not in use")
+check(Store.loadBenchmarks()[benchID] != nil, "benchmarks.json migrates into the database")
+check(Store.loadUsage(since: .distantPast).count == 2, "usage.jsonl history migrates into the database")
+check(Store.loadRequests().isEmpty, "migrated usage rows stay out of the Requests list")
+
+// …and from then on the database is the only store: saves round-trip, files never reappear.
+var cfg = Store.loadConfig()
+cfg.gateway.port = 19000
+Store.save(cfg)
+Database.shared.flush()
+check(Store.loadConfig().gateway.port == 19000, "config saves and loads through the database")
+check(!FileManager.default.fileExists(atPath: Store.configURL.path), "saving config creates no config.json")
+
+// Requests: one row per call, stats later, body only on demand, and it feeds the Usage totals.
+let entry = RequestEntry(method: "POST", path: "/v1/chat/completions", model: "m", client: "Kilo", userAgent: "ua", thinking: "Off")
+Store.insertRequest(entry, body: Data(#"{"model":"m"}"#.utf8))
+var finished = entry
+finished.status = 200; finished.duration = 2; finished.prompt = 7; finished.completion = 3; finished.cost = 0.5
+finished.cached = 2; finished.reasoning = 1; finished.ttft = 0.4; finished.decodeTime = 1.2
+Store.finishRequest(finished)
+Database.shared.flush()
+let listed = Store.loadRequests()
+check(listed.count == 1 && listed[0].id == entry.id && listed[0].status == 200 && listed[0].prompt == 7
+      && listed[0].thinking == "Off", "requests persist across (re)loads")
+check(Store.requestBody(entry.id) == #"{"model":"m"}"#, "a request body loads when inspected")
+check(Store.loadUsage(since: .distantPast).contains { $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" },
+      "usage totals read from the request table")
+check(Store.dayUsage(model: "m").requests == 1, "a model's 24h stats read from the request table")
+Store.resetUsage()
+check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")
+
 print("All checks passed")

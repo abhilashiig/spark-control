@@ -330,15 +330,16 @@ struct UsageRecord: Codable {
     var decodeTime: Double?
 }
 
+/// One gateway call. Rows live in the database and survive restarts; the body is loaded only
+/// when a request is inspected, so keeping tens of thousands of them costs no memory.
 struct RequestEntry: Identifiable {
-    let id = UUID()
-    let date = Date()
+    let id: UUID
+    let date: Date
     let method: String
     let path: String
     let model: String
     let client: String
     let userAgent: String
-    var forwarded: String
     /// What the forwarded body asked of thinking (Transform.thinkingLabel).
     var thinking: String?
     var status = 0
@@ -351,20 +352,57 @@ struct RequestEntry: Identifiable {
     var ttft: Double?
     var decodeTime: Double?
     var error: String?
+
+    init(id: UUID = UUID(), date: Date = Date(), method: String, path: String, model: String, client: String,
+         userAgent: String, thinking: String?) {
+        self.id = id
+        self.date = date
+        self.method = method
+        self.path = path
+        self.model = model
+        self.client = client
+        self.userAgent = userAgent
+        self.thinking = thinking
+    }
 }
 
 enum Store {
-    static let dir: URL = {
-        let d = URL.applicationSupportDirectory.appending(path: "Spark Control", directoryHint: .isDirectory)
-        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
-        return d
+    /// The app support folder; also where the old JSON files sat before their one-time import.
+    /// The self-check points this at a temp folder before the database is first touched.
+    nonisolated(unsafe) static var dir: URL = {
+        URL.applicationSupportDirectory.appending(path: "Spark Control", directoryHint: .isDirectory)
     }()
-    static let configURL = dir.appending(path: "config.json")
-    static let usageURL = dir.appending(path: "usage.jsonl")
+    static var configURL: URL { dir.appending(path: "config.json") }
+
+    /// Move everything the old JSON files hold into the database, once, keeping backups.
+    /// Called by `Database` right after it opens, on the database queue; harmless later (the files are gone).
+    static func migrateJSONFiles(_ db: Database) {
+        if db.kvGetNow("config") == nil, let data = db.takeJSONFile("config.json"),
+           (try? JSONDecoder().decode(Config.self, from: data)) != nil {
+            db.kvSetNow("config", String(decoding: data, as: UTF8.self))
+        }
+        if db.kvGetNow("benchmarks") == nil, let data = db.takeJSONFile("benchmarks.json") {
+            db.kvSetNow("benchmarks", String(decoding: data, as: UTF8.self))
+        }
+        if db.kvGetNow("migrated_usage") == nil, let text = db.takeJSONFile("usage.jsonl").map({ String(decoding: $0, as: UTF8.self) }) {
+            db.kvSetNow("migrated_usage", "1")
+            let d = JSONDecoder()
+            db.writeNow("BEGIN IMMEDIATE")
+            for line in text.split(separator: "\n") {
+                guard let r = try? d.decode(UsageRecord.self, from: Data(line.utf8)) else { continue }
+                db.writeNow("""
+                    INSERT INTO requests(id, date, model, client, status, prompt, completion, cached, reasoning, cost, ttft, decode_time, usage_only)
+                    VALUES(?, ?, ?, ?, 200, ?, ?, ?, ?, ?, ?, ?, 1)
+                    """, [UUID().uuidString, r.date.timeIntervalSince1970, r.model, r.client ?? "",
+                          r.prompt, r.completion, r.cached ?? 0, r.reasoning ?? 0, r.cost, r.ttft, r.decodeTime])
+            }
+            db.writeNow("COMMIT")
+        }
+    }
 
     static func loadConfig() -> Config {
-        guard let data = try? Data(contentsOf: configURL) else { return .seed }
-        if var c = try? JSONDecoder().decode(Config.self, from: data) {
+        guard let text = Database.shared.kvGet("config") else { return .seed }
+        if var c = try? JSONDecoder().decode(Config.self, from: Data(text.utf8)) {
             c.recipes.removeAll(where: \.isBlank)
             if FileManager.default.fileExists(atPath: legacyProfilesURL.path) {
                 save(c)
@@ -372,66 +410,133 @@ enum Store {
             }
             return c
         }
-        // Never silently overwrite a config we couldn't read.
-        try? FileManager.default.moveItem(at: configURL, to: dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json"))
+        // Never silently overwrite a config we couldn't read: keep it on disk to look at, then start fresh.
+        let note = dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json")
+        try? text.write(to: note, atomically: true, encoding: .utf8)
         return .seed
     }
 
     /// Where profiles were kept before they moved into the config.
-    static let legacyProfilesURL = dir.appending(path: "chat-profiles.json")
+    static var legacyProfilesURL: URL { dir.appending(path: "chat-profiles.json") }
     static func legacyProfiles() -> [ChatProfile]? {
         (try? Data(contentsOf: legacyProfilesURL)).flatMap { try? JSONDecoder().decode([ChatProfile].self, from: $0) }
     }
 
+    /// Holds API keys; the database file is owner-only, like config.json was. Queued off the UI.
     static func save(_ c: Config) {
         var c = c
         c.recipes.removeAll(where: \.isBlank)
         let e = JSONEncoder()
-        e.outputFormatting = [.prettyPrinted, .sortedKeys]
-        // Holds API keys. The folder is owner-only too: an atomic write briefly has default permissions.
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        try? e.encode(c).write(to: configURL, options: .atomic)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+        e.outputFormatting = [.sortedKeys]
+        guard let data = try? e.encode(c) else { return }
+        Database.shared.kvSetLater("config", String(decoding: data, as: UTF8.self))
     }
 
-    /// The newest records kept; `AppState` reloads (and so trims) once a running session gets 1,000 past it.
-    static let usageLimit = 50_000
+    // MARK: Requests and usage (one table backs both views)
 
-    static func loadUsage() -> [UsageRecord] {
-        guard let text = try? String(contentsOf: usageURL, encoding: .utf8) else { return [] }
-        let lines = text.split(separator: "\n")
-        let kept = lines.suffix(usageLimit)
-        if kept.count < lines.count {
-            try? (kept.joined(separator: "\n") + "\n").write(to: usageURL, atomically: true, encoding: .utf8)
+    /// Requests kept in memory for the live list; the database holds far more.
+    static let requestsInMemory = 1000
+
+    static func insertRequest(_ e: RequestEntry, body: Data) {
+        // Bodies stop at 1 MB; retention later prunes the oldest to bound the disk cost.
+        let text = String(decoding: body.prefix(1 << 20), as: UTF8.self)
+        Database.shared.runLater("""
+        INSERT INTO requests(id, date, method, path, model, client, user_agent, thinking, status, body)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        """, [e.id.uuidString, e.date.timeIntervalSince1970, e.method, e.path, e.model, e.client,
+              e.userAgent, e.thinking, text])
+        Database.shared.pruneRequestsSoon()
+    }
+
+    static func finishRequest(_ e: RequestEntry) {
+        Database.shared.runLater("""
+        UPDATE requests SET status = ?, duration = ?, prompt = ?, completion = ?, cached = ?, reasoning = ?,
+               cost = ?, ttft = ?, decode_time = ?, error = ?
+        WHERE id = ?
+        """, [e.status, e.duration, e.prompt, e.completion, e.cached, e.reasoning, e.cost,
+              e.ttft, e.decodeTime, e.error, e.id.uuidString])
+    }
+
+    /// The newest requests, bodies excluded; usage-only rows (migrated from usage.jsonl) stay out of the list.
+    static func loadRequests(limit: Int = requestsInMemory) -> [RequestEntry] {
+        Database.shared.rows("""
+        SELECT id, date, method, path, model, client, user_agent, thinking, status, duration,
+               prompt, completion, cached, reasoning, cost, ttft, decode_time, error
+        FROM requests WHERE usage_only = 0 ORDER BY date DESC, rowid DESC LIMIT ?
+        """, [limit]).compactMap { row in
+            guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
+            var e = RequestEntry(id: id, date: Date(timeIntervalSince1970: row[1] as? Double ?? 0),
+                                 method: row[2] as? String ?? "", path: row[3] as? String ?? "",
+                                 model: row[4] as? String ?? "", client: row[5] as? String ?? "",
+                                 userAgent: row[6] as? String ?? "", thinking: row[7] as? String)
+            e.status = row[8] as? Int ?? 0
+            e.duration = row[9] as? Double ?? 0
+            e.prompt = row[10] as? Int ?? 0
+            e.completion = row[11] as? Int ?? 0
+            e.cached = row[12] as? Int ?? 0
+            e.reasoning = row[13] as? Int ?? 0
+            e.cost = row[14] as? Double ?? 0
+            e.ttft = row[15] as? Double
+            e.decodeTime = row[16] as? Double
+            e.error = row[17] as? String
+            return e
         }
-        let d = JSONDecoder()
-        return kept.compactMap { try? d.decode(UsageRecord.self, from: Data($0.utf8)) }
     }
 
-    static func append(_ r: UsageRecord) {
-        guard var line = try? JSONEncoder().encode(r) else { return }
-        line.append(10)
-        if let h = try? FileHandle(forWritingTo: usageURL) {
-            _ = try? h.seekToEnd()
-            try? h.write(contentsOf: line)
-            try? h.close()
-        } else {
-            try? line.write(to: usageURL)
+    /// nil once retention has dropped the body; "" when the call never had one (a GET).
+    static func requestBody(_ id: UUID) -> String? {
+        guard let row = Database.shared.first("SELECT body FROM requests WHERE id = ?", [id.uuidString]) else { return nil }
+        return row.first as? String
+    }
+
+    static func loadUsage(since: Date) -> [UsageRecord] {
+        Database.shared.rows("""
+        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
+        FROM requests WHERE (prompt > 0 OR completion > 0) AND date >= ?
+        """, [since.timeIntervalSince1970]).map { row in
+            UsageRecord(date: Date(timeIntervalSince1970: row[0] as? Double ?? 0), model: row[1] as? String ?? "",
+                        client: (row[2] as? String)?.nilIfEmpty, prompt: row[3] as? Int ?? 0, completion: row[4] as? Int ?? 0,
+                        cached: row[5] as? Int, reasoning: row[6] as? Int, cost: row[7] as? Double ?? 0,
+                        ttft: row[8] as? Double, decodeTime: row[9] as? Double)
         }
     }
 
-    static func resetUsage() { try? FileManager.default.removeItem(at: usageURL) }
+    /// The 24 h figures on a model's page, straight from the table so startup and rendering stay cheap.
+    static func dayUsage(model: String) -> (requests: Int, prompt: Int, cost: Double, topClient: String?) {
+        let since = Date.now.addingTimeInterval(-86_400).timeIntervalSince1970
+        let totals = Database.shared.first("""
+        SELECT COUNT(*), COALESCE(SUM(prompt), 0), COALESCE(SUM(cost), 0)
+        FROM requests WHERE model = ? AND date >= ? AND (prompt > 0 OR completion > 0)
+        """, [model, since]) ?? [0, 0, 0.0]
+        let top = Database.shared.scalar("""
+        SELECT client FROM requests WHERE model = ? AND date >= ? AND (prompt > 0 OR completion > 0) AND client <> ''
+        GROUP BY client ORDER BY COUNT(*) DESC LIMIT 1
+        """, [model, since]) as? String
+        return (totals[0] as? Int ?? 0, totals[1] as? Int ?? 0, totals[2] as? Double ?? 0, top)
+    }
 
-    static let benchURL = dir.appending(path: "benchmarks.json")
+    /// "Reset usage": the request history is the usage history now, so this clears both views.
+    static func resetUsage() {
+        Database.shared.run("DELETE FROM requests")
+    }
+
+    // MARK: Benchmarks
 
     /// Benchmark runs per model id, newest last.
     static func loadBenchmarks() -> [UUID: [Benchmark.Result]] {
-        (try? Data(contentsOf: benchURL)).flatMap { try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: $0) } ?? [:]
+        guard let text = Database.shared.kvGet("benchmarks") else { return [:] }
+        return (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: Data(text.utf8))) ?? [:]
     }
 
     static func save(_ b: [UUID: [Benchmark.Result]]) {
-        try? JSONEncoder().encode(b).write(to: benchURL, options: .atomic)
+        let e = JSONEncoder()
+        guard let data = try? e.encode(b) else { return }
+        Database.shared.kvSetLater("benchmarks", String(decoding: data, as: UTF8.self))
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Speeds are only known for streamed requests (time to first token is measurable there).

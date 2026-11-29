@@ -1,0 +1,213 @@
+import Foundation
+import SQLite3
+
+/// Local persistence: one SQLite database in the app support folder, on the system's own sqlite3.
+/// Config, benchmarks, chats and request history all live here; the old JSON files are imported
+/// once and moved aside as `<name>.migrated` backups.
+///
+/// Every call runs on one serial queue, so the connection never has to be shared; blocking
+/// finishes when the caller needs the result, and `runLater`/`kvSetLater` don't.
+final class Database {
+    static let shared = Database()
+
+    /// The database holds API keys, like the old config.json: the folder is 0700, the file 0600.
+    /// (journal_mode=DELETE leaves no sidecar files behind, so nothing else needs chmod'ing.)
+    static var file: URL { Store.dir.appending(path: "spark-control.sqlite3") }
+
+    private let queue = DispatchQueue(label: "sparkcontrol.database")
+    fileprivate var handle: OpaquePointer?
+    private var writesSincePrune = 0
+
+    private init() { queue.sync { openAndMigrate() } }
+
+    /// Close and reopen at the current `file`. The self-check points `Store.dir` at a temp folder
+    /// and calls this, so tests never touch the real app's data.
+    static func reopen() { shared.reopenOnQueue() }
+
+    private func reopenOnQueue() { queue.sync { close(); openAndMigrate() } }
+
+    private func close() {
+        if let handle { sqlite3_close_v2(handle) }
+        handle = nil
+    }
+
+    private func openAndMigrate() {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: Store.dir, withIntermediateDirectories: true)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: Store.dir.path)
+        let fresh = !fm.fileExists(atPath: Self.file.path)
+        guard sqlite3_open_v2(Self.file.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+              handle != nil else {
+            NSLog("Spark Control: couldn't open \(Self.file.path); continuing without local storage")
+            return
+        }
+        if fresh { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path) }
+        exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
+        exec("""
+        CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS requests(
+            id TEXT PRIMARY KEY, date REAL NOT NULL, method TEXT NOT NULL DEFAULT '',
+            path TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', client TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT '', thinking TEXT, status INTEGER NOT NULL DEFAULT 0,
+            duration REAL NOT NULL DEFAULT 0, prompt INTEGER NOT NULL DEFAULT 0, completion INTEGER NOT NULL DEFAULT 0,
+            cached INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
+            ttft REAL, decode_time REAL, error TEXT, body TEXT, usage_only INTEGER NOT NULL DEFAULT 0);
+        CREATE INDEX IF NOT EXISTS requests_date ON requests(date DESC);
+        CREATE TABLE IF NOT EXISTS chats(
+            id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'New Chat', model TEXT NOT NULL DEFAULT '',
+            profile TEXT, system TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, effort TEXT, pos INTEGER NOT NULL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS messages(
+            id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+            content TEXT NOT NULL DEFAULT '', reasoning TEXT NOT NULL DEFAULT '', stats TEXT, error TEXT, usage TEXT);
+        CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, seq);
+        CREATE TABLE IF NOT EXISTS attachments(
+            id TEXT PRIMARY KEY, message_id TEXT NOT NULL, name TEXT NOT NULL,
+            kind TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
+        """)
+        Store.migrateJSONFiles(self)
+        // "In progress" rows left by a previous session can't be running; say so instead of spinning.
+        exec("UPDATE requests SET status = 502, error = COALESCE(error, 'the app quit before the request finished') WHERE status = 0")
+    }
+
+    // MARK: Running
+
+    /// A write that waits for the commit.
+    func run(_ sql: String, _ args: [Any?] = []) { queue.sync { self.execWrite(sql, args) } }
+
+    /// A write that just needs to land; used for debounced saves so the UI never waits on sqlite.
+    func runLater(_ sql: String, _ args: [Any?] = []) { queue.async { self.execWrite(sql, args) } }
+
+    func rows(_ sql: String, _ args: [Any?] = []) -> [[Any?]] { queue.sync { self.query(sql, args) } }
+
+    func first(_ sql: String, _ args: [Any?] = []) -> [Any?]? { rows(sql, args).first }
+
+    /// One statement, one or many rows of it.
+    func scalar(_ sql: String, _ args: [Any?] = []) -> Any? {
+        guard let row = first(sql, args) else { return nil }
+        return row.isEmpty ? nil : row[0]
+    }
+
+    /// All of `body` commits atomically; `body` runs on the database queue, so use `writeNow`/`queryNow` there.
+    func transaction(_ body: (Database) -> Void) {
+        queue.sync {
+            exec("BEGIN IMMEDIATE")
+            body(self)
+            exec("COMMIT")
+        }
+    }
+
+    /// Execute directly; only ever called from inside `transaction` or `openAndMigrate` (same serial queue: `run` there would deadlock).
+    func writeNow(_ sql: String, _ args: [Any?] = []) { execWrite(sql, args) }
+    func queryNow(_ sql: String, _ args: [Any?] = []) -> [[Any?]] { query(sql, args) }
+
+    func kvGetNow(_ key: String) -> String? { queryNow("SELECT value FROM kv WHERE key = ?", [key]).first?.first as? String }
+    func kvSetNow(_ key: String, _ value: String) {
+        writeNow("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
+    }
+
+    /// A barrier: waits for every queued `runLater` write to land. Called before the app terminates.
+    func flush() { queue.sync {} }
+
+    /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
+    /// before their stats so history keeps its totals.
+    func pruneRequestsSoon() {
+        queue.async {
+            self.writesSincePrune += 1
+            guard self.writesSincePrune >= 64 else { return }
+            self.writesSincePrune = 0
+            self.execWrite("""
+            DELETE FROM requests WHERE rowid NOT IN (SELECT rowid FROM requests ORDER BY date DESC, rowid DESC LIMIT 50000);
+            """, [])
+            self.execWrite("""
+            UPDATE requests SET body = NULL WHERE body IS NOT NULL AND rowid NOT IN (
+                SELECT rowid FROM (
+                    SELECT rowid, SUM(LENGTH(body)) OVER (ORDER BY date DESC, rowid DESC) AS kept
+                    FROM requests WHERE body IS NOT NULL)
+                WHERE kept <= 64 * 1024 * 1024);
+            """, [])
+        }
+    }
+
+    // MARK: Key/value
+
+    func kvGet(_ key: String) -> String? { first("SELECT value FROM kv WHERE key = ?", [key])?.first as? String }
+    func kvSet(_ key: String, _ value: String) {
+        run("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
+    }
+    func kvSetLater(_ key: String, _ value: String) {
+        runLater("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
+    }
+
+    /// Read an old local JSON file once and move it aside as a backup; nil when there wasn't one.
+    func takeJSONFile(_ name: String) -> Data? {
+        let url = Store.dir.appending(path: name)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        var backup = Store.dir.appending(path: name + ".migrated")
+        if FileManager.default.fileExists(atPath: backup.path) {
+            backup = Store.dir.appending(path: "\(name).migrated-\(Int(Date().timeIntervalSince1970))")
+        }
+        if (try? FileManager.default.moveItem(at: url, to: backup)) == nil {
+            try? FileManager.default.removeItem(at: url)
+        }
+        return data
+    }
+
+    // MARK: sqlite plumbing (only ever called on `queue`)
+
+    private func exec(_ sql: String) {
+        var err: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(handle, sql, nil, nil, &err) != SQLITE_OK {
+            NSLog("Spark Control: \(err.map { String(cString: $0) } ?? "sqlite error") in \(sql.prefix(120))")
+            if let err { sqlite3_free(err) }
+        }
+    }
+
+    fileprivate func execWrite(_ sql: String, _ args: [Any?]) { _ = step(sql, args, read: false) }
+    fileprivate func query(_ sql: String, _ args: [Any?]) -> [[Any?]] { step(sql, args, read: true) }
+
+    private func step(_ sql: String, _ args: [Any?], read: Bool) -> [[Any?]] {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
+            NSLog("Spark Control: prepare failed (\(String(cString: sqlite3_errmsg(handle)))) for \(sql.prefix(160))")
+            return []
+        }
+        defer { sqlite3_finalize(stmt) }
+        for (i, arg) in args.enumerated() { bind(stmt, Int32(i + 1), arg) }
+        var out: [[Any?]] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            var row: [Any?] = []
+            for col in 0..<sqlite3_column_count(stmt) {
+                switch sqlite3_column_type(stmt, col) {
+                case SQLITE_INTEGER: row.append(Int(sqlite3_column_int64(stmt, col)))
+                case SQLITE_FLOAT: row.append(sqlite3_column_double(stmt, col))
+                case SQLITE_TEXT: row.append(String(cString: sqlite3_column_text(stmt, col)))
+                case SQLITE_BLOB:
+                    let n = Int(sqlite3_column_bytes(stmt, col))
+                    row.append(n == 0 ? Data() : Data(bytes: sqlite3_column_blob(stmt, col), count: n))
+                default: row.append(nil)
+                }
+            }
+            out.append(row)
+            if !read { break }
+        }
+        return out
+    }
+
+    private func bind(_ stmt: OpaquePointer?, _ i: Int32, _ value: Any?) {
+        switch value {
+        case nil, is NSNull: sqlite3_bind_null(stmt, i)
+        case let v as Bool: sqlite3_bind_int64(stmt, i, v ? 1 : 0)
+        case let v as Int: sqlite3_bind_int64(stmt, i, Int64(v))
+        case let v as Int64: sqlite3_bind_int64(stmt, i, v)
+        case let v as Double: sqlite3_bind_double(stmt, i, v)
+        case let v as String:
+            _ = v.withCString { sqlite3_bind_text(stmt, i, $0, -1, Self.transient) }
+        case let v as Data:
+            _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, i, $0.baseAddress, Int32(v.count), Self.transient) }
+        default: sqlite3_bind_text(stmt, i, String(describing: value!), -1, Self.transient)
+        }
+    }
+
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+}

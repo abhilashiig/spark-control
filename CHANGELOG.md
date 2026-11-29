@@ -5,6 +5,14 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- Requests survive app restarts. The Requests page keeps your recent gateway history, and a request's body loads from disk only when you open it.
+
+### Changed
+- Local data (the config, chats with their attachments, benchmarks, and request history) now lives in one small SQLite database in the app's folder instead of separate JSON files. Existing files are imported automatically on first launch; the originals stay beside the database as `.migrated` backups.
+- Chats load when you open them, so launching with a long history (and big attachments) is faster and saves write only what changed.
+- Usage reads from the same stored request history, so no usage file is kept; "Reset usage" now clears the stored history, which also empties the Requests page.
+
 ## [1.15.3] - 2026-11-29
 
 ### Changed

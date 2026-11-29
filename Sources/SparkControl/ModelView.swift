@@ -163,8 +163,7 @@ struct ModelView: View {
     // MARK: Stats
 
     private func stats(_ r: Recipe) -> some View {
-        let day = state.usage.filter { $0.model == r.apiID && $0.date >= Date.now.addingTimeInterval(-86_400) }
-        let topClient = Dictionary(grouping: day, by: { $0.client ?? "Unknown" }).max { $0.value.count < $1.value.count }?.key
+        let day = Store.dayUsage(model: r.apiID)
         let need = state.memoryNeed(r)
         let runs = state.benchResults[r.id] ?? []
         let benching = state.bench.map { $0.recipe == r.id && $0.running } ?? false
@@ -181,12 +180,12 @@ struct ModelView: View {
                 .frame(height: 4)
             }
             statCard("Requests · 24h") {
-                bigNumber(day.count.formatted())
-                caption(topClient.map { "from \($0)" } ?? "None yet")
+                bigNumber(day.requests.formatted())
+                caption(day.topClient.map { "from \($0)" } ?? "None yet")
             }
             statCard("Input tokens · 24h") {
-                bigNumber(day.reduce(0) { $0 + $1.prompt }.compact)
-                caption("\(day.reduce(0) { $0 + $1.cost }.usd) at current pricing")
+                bigNumber(day.prompt.compact)
+                caption("\(day.cost.usd) at current pricing")
             }
             statCard("Benchmark") {
                 if benching {

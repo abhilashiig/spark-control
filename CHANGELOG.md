@@ -10,6 +10,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - TensorFold: the version line no longer shows which version the model list was tested with.
 
 ### Fixed
+- Chat: a message sent in one chat while another chat was still being processed was silently dropped until that chat finished. Chats now stream at the same time, so a new chat answers immediately.
 - Engines: one engine's install output no longer shows up on another engine's page or in the Hugging Face and Ollama sections.
 
 ## [1.15.2] - 2026-11-28

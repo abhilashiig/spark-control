@@ -73,8 +73,9 @@ enum ThinkingEffort: String, CaseIterable, Identifiable {
 final class ChatStore {
     var chats: [Chat]
     var selection: UUID?
-    var streamingChat: UUID?
-    @ObservationIgnored private var task: Task<Void, Never>?
+    /// Chats with a request in flight. Several stream at once, so a new chat answers while an older one is still thinking.
+    var streaming: Set<UUID> = []
+    @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     static let url = Store.dir.appending(path: "chats.json")
     private static let session: URLSession = {
@@ -119,7 +120,7 @@ final class ChatStore {
 
     /// Attachments are stored inline in chats.json, so removing a chat removes its uploads too.
     func delete(_ ids: Set<UUID>) {
-        if let s = streamingChat, ids.contains(s) { stop() }
+        for id in ids { stop(id) }
         chats.removeAll { ids.contains($0.id) }
         Thumbnails.cache = [:]
         if let s = selection, ids.contains(s) { selection = chats.first?.id }
@@ -132,11 +133,12 @@ final class ChatStore {
         save()
     }
 
-    func stop() { task?.cancel() }
+    /// Cancels this chat's stream; the task then finishes, stamps the reply "Stopped" and clears the chat.
+    func stop(_ id: UUID) { tasks[id]?.cancel() }
 
     /// Replaces a sent message and everything after it, then sends the new text with its original attachments.
     func resend(_ messageID: UUID, text: String, chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard streamingChat == nil, let i = index(chatID),
+        guard !streaming.contains(chatID), let i = index(chatID),
               let m = chats[i].messages.firstIndex(where: { $0.id == messageID }) else { return }
         let attachments = chats[i].messages[m].attachments
         chats[i].messages.removeSubrange(m...)
@@ -144,7 +146,7 @@ final class ChatStore {
     }
 
     func send(_ text: String, attachments: [ChatAttachment], chatID: UUID, profiles: [ChatProfile], baseURL: String, apiKey: String) {
-        guard let i = index(chatID), streamingChat == nil else { return }
+        guard let i = index(chatID), !streaming.contains(chatID) else { return }
         chats[i].messages.append(ChatMessage(role: "user", content: text, attachments: attachments))
         let question = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsTitle = chats[i].title == "New Chat"
@@ -158,14 +160,15 @@ final class ChatStore {
         let moved = chats.remove(at: i)
         chats.insert(moved, at: 0)
         save()
-        streamingChat = chatID
+        streaming.insert(chatID)
         if needsTitle && !question.isEmpty {
             let fallback = chats[0].title, model = chats[0].model
             Task { await generateTitle(question, fallback: fallback, chatID: chatID, model: model, baseURL: baseURL, apiKey: apiKey) }
         }
-        task = Task {
+        tasks[chatID] = Task {
             await stream(request, chatID: chatID, replyID: reply.id)
-            streamingChat = nil
+            streaming.remove(chatID)
+            tasks[chatID] = nil
             save()
         }
     }
@@ -538,7 +541,7 @@ private struct Conversation: View {
 
     private var chat: Chat? { store.index(chatID).map { store.chats[$0] } }
     private var profile: ChatProfile? { state.config.profiles.first { $0.id == chat?.profile } }
-    private var streaming: Bool { store.streamingChat == chatID }
+    private var streaming: Bool { store.streaming.contains(chatID) }
     private var models: [Recipe] { state.config.recipes.filter { $0.enabled && !$0.isEmbedding } }
 
     var body: some View {
@@ -649,11 +652,11 @@ private struct Conversation: View {
                             MessageView(message: m, live: streaming && m.id == chat?.messages.last?.id,
                                         tag: ModelAvatar.tag(current?.name ?? chat?.model ?? ""),
                                         engine: current.map(state.engineName) ?? "Custom",
-                                        onEdit: store.streamingChat != nil ? nil : { text in
+                                        onEdit: streaming ? nil : { text in
                                             store.resend(m.id, text: text, chatID: chatID, profiles: state.config.profiles, baseURL: state.apiBaseURL,
                                                          apiKey: state.toolGateway.apiKey)
                                         },
-                                        onRetry: store.streamingChat != nil ? nil : retry(m, in: chat?.messages ?? []))
+                                        onRetry: streaming ? nil : retry(m, in: chat?.messages ?? []))
                                 .id(m.id)
                         }
                         Color.clear.frame(height: 1).id("bottom")
@@ -830,7 +833,7 @@ private struct Conversation: View {
                     .background { Button("Paste", action: paste).keyboardShortcut("v").opacity(0).frame(width: 0, height: 0) }
                 Spacer()
                 if streaming {
-                    Button { store.stop() } label: { RoundIcon(symbol: "stop.fill", fill: Color.primaryFill, icon: Color.primaryText) }
+                    Button { store.stop(chatID) } label: { RoundIcon(symbol: "stop.fill", fill: Color.primaryFill, icon: Color.primaryText) }
                         .buttonStyle(PressableStyle())
                         .help("Stop")
                         .transition(.scale.combined(with: .opacity))

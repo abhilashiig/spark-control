@@ -375,7 +375,9 @@ private struct RequestDetail: View {
         .onChange(of: entry.id) { expanded = []; loadedBody = nil; bodyRead = false } // never show the previous request's body while reading
         .task(id: entry.id) {
             let id = entry.id
-            loadedBody = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
+            let body = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
+            guard !Task.isCancelled else { return } // a newer selection already replaced the panel
+            loadedBody = body
             bodyRead = true
         }
     }
@@ -692,8 +694,6 @@ struct UsageView: View {
     @State private var confirmReset = false
     /// Read from the database for the chosen period; the app never keeps the whole history in memory.
     @State private var records: [UsageRecord] = []
-    /// The highest request rowid read so far; later reloads fetch only rows past it.
-    @State private var usageCursor = -1
     /// The pending debounced reload; one quiet moment's requests trigger a single read, not one each.
     @State private var reloadTask: Task<Void, Never>?
 
@@ -804,10 +804,7 @@ struct UsageView: View {
         .background(Color.pageBackground)
         .task(id: period) {
             reloadTask?.cancel()
-            let since = period.since
-            let page = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
-            records = page.records
-            usageCursor = page.cursor
+            await reload()
         }
         .onChange(of: state.requestVersion) { reloadSoon() }
         .onDisappear { reloadTask?.cancel() }
@@ -820,19 +817,21 @@ struct UsageView: View {
 
     static func tps(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 100 ? 1 : 0))) + " tok/s" }
 
-    /// Reload a beat after activity settles, and only what arrived since the last read: a burst of
-    /// finished requests costs one small query, not a re-fetch of the whole history.
+    /// Re-read the page's window from the database, off the main thread. Always a full read of the
+    /// period, so late-finishing requests appear, reset empties the page, and rows age out of a short
+    /// window on their own — the three things an incremental cursor got wrong.
+    private func reload() async {
+        let since = period.since
+        records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+    }
+
+    /// Reload a beat after activity settles, so a burst of finished requests costs one read, not one each.
     private func reloadSoon() {
         reloadTask?.cancel()
         reloadTask = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            let since = period.since
-            let after = usageCursor
-            let page = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since, afterRowid: after) }.value
-            guard !page.records.isEmpty else { usageCursor = page.cursor; return }
-            records += page.records
-            usageCursor = page.cursor
+            await reload()
         }
     }
     static func secs(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 10 ? 2 : 1))) + "s" }

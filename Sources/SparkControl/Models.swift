@@ -743,22 +743,19 @@ enum Store {
         return row.first as? String
     }
 
-    /// Usage rows since a date, newest of them last; returns the highest rowid read so a caller can
-    /// ask again with `afterRowid` and only get what arrived since — a reload never re-reads history.
-    static func loadUsage(since: Date = .distantPast, afterRowid: Int = -1) -> (records: [UsageRecord], cursor: Int) {
-        var cursor = afterRowid
-        let rows = Database.shared.rows("""
-        SELECT rowid, date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
-        FROM requests WHERE rowid > ? AND (prompt > 0 OR completion > 0) AND date >= ? ORDER BY rowid
-        """, [afterRowid, since.timeIntervalSince1970])
-        let records = rows.map { row in
-            cursor = max(cursor, row[0] as? Int ?? 0)
-            return UsageRecord(date: Date(timeIntervalSince1970: row[1] as? Double ?? 0), model: row[2] as? String ?? "",
-                               client: (row[3] as? String)?.nilIfEmpty, prompt: row[4] as? Int ?? 0, completion: row[5] as? Int ?? 0,
-                               cached: row[6] as? Int, reasoning: row[7] as? Int, cost: row[8] as? Double ?? 0,
-                               ttft: row[9] as? Double, decodeTime: row[10] as? Double)
+    /// Usage rows since a date, newest last. Rows qualify by their begin date and completion tokens,
+    /// so a request that finishes late is still picked up by the next read — no insert-time cursor
+    /// that could walk past it. One indexed read; the page runs it on demand, off the main thread.
+    static func loadUsage(since: Date) -> [UsageRecord] {
+        Database.shared.rows("""
+        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
+        FROM requests WHERE (prompt > 0 OR completion > 0) AND date >= ? ORDER BY date
+        """, [since.timeIntervalSince1970]).map { row in
+            UsageRecord(date: Date(timeIntervalSince1970: row[0] as? Double ?? 0), model: row[1] as? String ?? "",
+                        client: (row[2] as? String)?.nilIfEmpty, prompt: row[3] as? Int ?? 0, completion: row[4] as? Int ?? 0,
+                        cached: row[5] as? Int, reasoning: row[6] as? Int, cost: row[7] as? Double ?? 0,
+                        ttft: row[8] as? Double, decodeTime: row[9] as? Double)
         }
-        return (records, cursor)
     }
 
     /// A model's last-24-h figures, straight from the request table so the model page never loads history into memory.

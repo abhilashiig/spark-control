@@ -73,7 +73,7 @@ enum ThinkingEffort: String, CaseIterable, Identifiable {
 final class ChatStore {
     var chats: [Chat]
     var selection: UUID?
-    /// Chats with a request in flight. Several stream at once, so a new chat answers while an older one is still thinking.
+    /// Chats with a request in flight; several at once.
     var streaming: Set<UUID> = []
     @ObservationIgnored private var tasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
@@ -133,7 +133,7 @@ final class ChatStore {
         save()
     }
 
-    /// Cancels this chat's stream; the task then finishes, stamps the reply "Stopped" and clears the chat.
+    /// Cancels this chat's stream.
     func stop(_ id: UUID) { tasks[id]?.cancel() }
 
     /// Replaces a sent message and everything after it, then sends the new text with its original attachments.

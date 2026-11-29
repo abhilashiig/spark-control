@@ -55,6 +55,7 @@ final class Database {
             cached INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
             ttft REAL, decode_time REAL, error TEXT, body TEXT, usage_only INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS requests_date ON requests(date DESC);
+        CREATE INDEX IF NOT EXISTS requests_body ON requests(date DESC) WHERE body IS NOT NULL;
         CREATE TABLE IF NOT EXISTS chats(
             id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'New Chat', model TEXT NOT NULL DEFAULT '',
             profile TEXT, system TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, effort TEXT, pos INTEGER NOT NULL DEFAULT 0);
@@ -74,10 +75,8 @@ final class Database {
 
     // MARK: Running
 
-    /// A write that waits for the commit.
-    func run(_ sql: String, _ args: [Any?] = []) { queue.sync { self.execWrite(sql, args) } }
-
-    /// A write that just needs to land; used for debounced saves so the UI never waits on sqlite.
+    /// A write that needs to land; saves queue behind each other so the UI never waits on sqlite.
+    /// (Reads block until earlier writes land — one serial queue keeps the ordering honest.)
     func runLater(_ sql: String, _ args: [Any?] = []) { queue.async { self.execWrite(sql, args) } }
 
     func rows(_ sql: String, _ args: [Any?] = []) -> [[Any?]] { queue.sync { self.query(sql, args) } }
@@ -126,8 +125,9 @@ final class Database {
     func flush() { queue.sync {} }
 
     /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals. Each sweep seeks a date threshold through
-    /// the index and costs nothing while nothing is past the cap.
+    /// before their stats so history keeps its totals. Both sweeps are index seeks over the partial
+    /// `requests_body` index (costs nothing while nothing is past the cap), and the byte window only
+    /// ever sees a bounded 2,000-row set, never the whole table.
     func pruneRequestsSoon() {
         queue.async {
             self.writesSincePrune += 1
@@ -135,14 +135,15 @@ final class Database {
             self.writesSincePrune = 0
             // Stats: the newest 50,000 requests are kept.
             self.execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
-            // Bodies: only the newest few thousand, and no more than ~128 MB of them; older ones
-            // keep their stats. The window sees at most `bodyKept` rows, so it never scans the table.
+            // Bodies: the newest 2,000, within a 128 MB byte budget. The inner SELECT applies the LIMIT first
+            // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows;
+            // LENGTH over a BLOB counts bytes, not characters.
             self.execWrite("""
             UPDATE requests SET body = NULL WHERE body IS NOT NULL AND (
                 date < (SELECT date FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 1 OFFSET 2000)
                 OR rowid IN (SELECT rowid FROM (
-                    SELECT rowid, SUM(LENGTH(body)) OVER (ORDER BY date DESC) AS kept
-                    FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 2000)
+                    SELECT rowid, SUM(LENGTH(CAST(body AS BLOB))) OVER (ORDER BY date DESC) AS kept FROM (
+                        SELECT rowid, body, date FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 2000))
                     WHERE kept > 128 * 1024 * 1024));
             """, [])
         }
@@ -151,9 +152,6 @@ final class Database {
     // MARK: Key/value
 
     func kvGet(_ key: String) -> String? { first("SELECT value FROM kv WHERE key = ?", [key])?.first as? String }
-    func kvSet(_ key: String, _ value: String) {
-        run("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
-    }
     func kvSetLater(_ key: String, _ value: String) {
         runLater("INSERT INTO kv(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [key, value])
     }
@@ -174,13 +172,6 @@ final class Database {
         if (try? FileManager.default.moveItem(at: url, to: backup)) == nil {
             try? FileManager.default.removeItem(at: url)
         }
-    }
-
-    /// Read an old local JSON file once and move it aside as a backup; nil when there wasn't one.
-    func takeJSONFile(_ name: String) -> Data? {
-        guard let data = peekJSONFile(name) else { return nil }
-        retireJSONFile(name)
-        return data
     }
 
     // MARK: sqlite plumbing (only ever called on `queue`)
@@ -263,7 +254,11 @@ final class Database {
         case let v as String:
             _ = v.withCString { sqlite3_bind_text(stmt, i, $0, -1, Self.transient) }
         case let v as Data:
-            _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, i, $0.baseAddress, Int32(v.count), Self.transient) }
+            // An empty Data's baseAddress is nil, which sqlite treats as bind_null — that fails a NOT NULL
+            // blob column; a zeroblob of length 0 is a genuine empty BLOB.
+            if v.isEmpty { sqlite3_bind_zeroblob(stmt, i, 0) } else {
+                _ = v.withUnsafeBytes { sqlite3_bind_blob(stmt, i, $0.baseAddress, Int32(v.count), Self.transient) }
+            }
         default: sqlite3_bind_text(stmt, i, String(describing: value!), -1, Self.transient)
         }
     }

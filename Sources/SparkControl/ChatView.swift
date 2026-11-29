@@ -113,8 +113,14 @@ final class ChatStore {
         Database.shared.transaction { tx in
             for (pos, c) in chats.enumerated() { Store.writeChat(c, pos: pos, tx: tx) }
         }
-        for id in content { if let i = index(id) { Store.writeChatMessages(chats[i]) } }
-        contentDirty.removeAll()
+        var done: Set<UUID> = []
+        for id in content {
+            guard let i = index(id) else { continue }
+            if Store.writeChatMessages(chats[i]) { done.insert(id) } else {
+                NSLog("Spark Control: saving chat \(id) failed; it retries with the next save")
+            }
+        }
+        contentDirty.subtract(done) // rolled-back writes stay dirty so a later save retries them
     }
     func index(_ id: UUID) -> Int? { chats.firstIndex { $0.id == id } }
 

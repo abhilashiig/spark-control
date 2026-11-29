@@ -480,7 +480,9 @@ extension Store {
     /// Persists a dirty chat's messages: every message row is re-upserted (small text; the chat is
     /// the unit of change), but attachment blobs are only written when their row is new — an
     /// attachment never changes once sent — and dropped messages lose their uploads.
-    static func writeChatMessages(_ c: Chat) {
+    /// False when the write rolled back; the caller keeps the chat dirty so a later save retries.
+    @discardableResult
+    static func writeChatMessages(_ c: Chat) -> Bool {
         Database.shared.transaction { writeChatMessages(c, tx: $0) }
     }
 
@@ -589,14 +591,16 @@ enum Store {
             }
             db.retireJSONFile("config.json")
         }
-        if db.kvGetNow("benchmarks") == nil, let data = db.peekJSONFile("benchmarks.json"),
-           (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: data)) != nil {
-            db.kvSetNow("benchmarks", String(decoding: data, as: UTF8.self))
-            db.retireJSONFile("benchmarks.json")
+        if db.kvGetNow("benchmarks") == nil, let data = db.peekJSONFile("benchmarks.json") {
+            if (try? JSONDecoder().decode([UUID: [Benchmark.Result]].self, from: data)) != nil {
+                db.kvSetNow("benchmarks", String(decoding: data, as: UTF8.self))
+            }
+            db.retireJSONFile("benchmarks.json") // corrupt or not, a corrupt one must not be re-read every launch
         }
         if db.kvGetNow("migrated_usage") == nil, let data = db.peekJSONFile("usage.jsonl") {
             let d = JSONDecoder()
             let committed = db.transactionNow { tx in
+                tx.kvSetNow("migrated_usage", "1") // marks itself inside the transaction it guards: a rollback retries
                 for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
                     guard let r = try? d.decode(UsageRecord.self, from: Data(line.utf8)) else { continue }
                     tx.writeNow("""
@@ -607,7 +611,6 @@ enum Store {
                 }
             }
             if committed {
-                db.kvSetNow("migrated_usage", "1")
                 db.retireJSONFile("usage.jsonl")
             } else {
                 NSLog("Spark Control: importing usage.jsonl failed; will retry next launch")
@@ -623,13 +626,13 @@ enum Store {
                     NSLog("Spark Control: chats.json: skipped \(items.count - chats.count) unreadable chat(s)")
                 }
                 let committed = db.transactionNow { tx in
+                    tx.kvSetNow("migrated_chats", "1") // inside the transaction: a rollback (or a crash) retries, and a committed import can't run twice
                     for (pos, c) in chats.enumerated() {
                         writeChat(c, pos: pos, tx: tx)
                         writeChatMessages(c, tx: tx)
                     }
                 }
                 if committed {
-                    db.kvSetNow("migrated_chats", "1")
                     db.retireJSONFile("chats.json")
                 } else {
                     NSLog("Spark Control: importing chats.json failed; will retry next launch")
@@ -652,9 +655,11 @@ enum Store {
             }
             return c
         }
-        // Never silently overwrite a config we couldn't read: keep it on disk to look at, then start fresh.
+        // Never silently overwrite a config we couldn't read: set it aside to look at, then start fresh.
+        // The stored value goes too, or every launch would write another unreadable file.
         let note = dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json")
         try? text.write(to: note, atomically: true, encoding: .utf8)
+        Database.shared.kvSetLater("config", "{\"recipes\":[]}") // decodes as a clean empty config; a save replaces it
         return .seed
     }
 
@@ -690,13 +695,18 @@ enum Store {
         Database.shared.pruneRequestsSoon()
     }
 
-    static func finishRequest(_ e: RequestEntry) {
+    static func finishRequest(_ id: UUID, status: Int, duration: Double, prompt: Int, completion: Int, cached: Int,
+                              reasoning: Int, cost: Double, ttft: Double?, decodeTime: Double?, error: String?) {
         Database.shared.runLater("""
         UPDATE requests SET status = ?, duration = ?, prompt = ?, completion = ?, cached = ?, reasoning = ?,
                cost = ?, ttft = ?, decode_time = ?, error = ?
         WHERE id = ?
-        """, [e.status, e.duration, e.prompt, e.completion, e.cached, e.reasoning, e.cost,
-              e.ttft, e.decodeTime, e.error, e.id.uuidString])
+        """, [status, duration, prompt, completion, cached, reasoning, cost, ttft, decodeTime, error, id.uuidString])
+    }
+
+    static func finishRequest(_ e: RequestEntry) {
+        finishRequest(e.id, status: e.status, duration: e.duration, prompt: e.prompt, completion: e.completion,
+                      cached: e.cached, reasoning: e.reasoning, cost: e.cost, ttft: e.ttft, decodeTime: e.decodeTime, error: e.error)
     }
 
     /// The newest requests, bodies excluded; usage-only rows (migrated from usage.jsonl) stay out of the list.

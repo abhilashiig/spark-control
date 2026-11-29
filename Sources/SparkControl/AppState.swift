@@ -1209,12 +1209,8 @@ final class AppState {
             Store.finishRequest(requests[i])
         } else {
             // It finished after its entry left the live list; the row still needs its stats.
-            Database.shared.runLater("""
-            UPDATE requests SET status = ?, duration = ?, prompt = ?, completion = ?, cached = ?, reasoning = ?,
-                   cost = ?, ttft = ?, decode_time = ?, error = ?
-            WHERE id = ?
-            """, [status, duration, u?.prompt ?? 0, u?.completion ?? 0, u?.cached ?? 0, u?.reasoning ?? 0,
-                  cost, ttft, decodeTime, error, id.uuidString])
+            Store.finishRequest(id, status: status, duration: duration, prompt: u?.prompt ?? 0, completion: u?.completion ?? 0,
+                                cached: u?.cached ?? 0, reasoning: u?.reasoning ?? 0, cost: cost, ttft: ttft, decodeTime: decodeTime, error: error)
         }
         requestVersion += 1
     }

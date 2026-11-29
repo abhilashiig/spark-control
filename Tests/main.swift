@@ -967,22 +967,25 @@ check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmp
 // Chats: metadata and messages/attachments in the database, images as raw blobs, cascade deletes.
 Store.deleteChats([migratedChatID]) // keep the list for just this section's chat
 let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 0xFF, 0xD9])
-let chatID = UUID(), msgID = UUID(), imageID = UUID(), textID = UUID()
+let chatID = UUID(), msgID = UUID(), imageID = UUID(), textID = UUID(), emptyID = UUID()
 var savedChat = Chat(id: chatID, title: "Screens", model: "m")
 savedChat.messages = [ChatMessage(id: msgID, role: "user", content: "look",
     attachments: [
         ChatAttachment(id: imageID, name: "shot.jpg", kind: .image, mime: "image/jpeg", payload: jpeg.base64EncodedString()),
         ChatAttachment(id: textID, name: "note.txt", kind: .text, payload: "hello there"),
+        ChatAttachment(id: emptyID, name: "empty.txt", kind: .text, payload: ""),
     ])]
 Store.writeChat(savedChat, pos: 0)
 Store.writeChatMessages(savedChat)
 check(Store.chatMetadatas().map(\.id) == [chatID], "a chat's metadata round-trips")
 var back = Store.chatMessages(chatID)
 check(back.count == 1 && back[0].id == msgID && back[0].content == "look"
-      && back[0].attachments.count == 2, "messages round-trip with both attachments")
+      && back[0].attachments.count == 3, "messages round-trip with all three attachments")
+check(back[0].attachments.first { $0.id == emptyID }?.payload == "",
+      "a zero-byte attachment survives (an empty blob must not bind as NULL)")
 let image = back[0].attachments.first { $0.kind == .image }
 check(image?.payload == jpeg.base64EncodedString(), "an image attachment survives the raw-blob round trip")
-check(back[0].attachments.first { $0.kind == .text }?.payload == "hello there", "a text attachment round-trips")
+check(back[0].attachments.first { $0.id == textID }?.payload == "hello there", "a text attachment round-trips")
 // Images are stored as bytes, not base64: the blob is the image, ~25% smaller than the payload string.
 let storedBytes = Database.shared.scalar("SELECT data FROM attachments WHERE id = ?", [imageID.uuidString]) as? Data
 check(storedBytes == jpeg, "attachments are stored as raw bytes, not base64")

@@ -809,7 +809,7 @@ struct UsageView: View {
         .onChange(of: state.requestVersion) { reloadSoon() }
         .onDisappear { reloadTask?.cancel() }
         .confirmationDialog("Reset all usage history?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) { state.resetUsage() }
+            Button("Reset", role: .destructive) { state.resetUsage(); records = [] }
         } message: {
             Text("Deletes the request and usage history on this Mac.")
         }
@@ -1052,9 +1052,9 @@ struct UsageView: View {
                 Text("Clears all counters and history. This can’t be undone.").font(.system(size: 12)).foregroundStyle(Color.text3)
             }
             Spacer()
+            // Never disabled by `records`: they only cover the chosen period, and older history may still exist.
             Button("Reset…") { confirmReset = true }
                 .buttonStyle(PillButtonStyle(tint: .danger))
-                .disabled(records.isEmpty)
         }
         .padding(16)
         .background(Color.danger.opacity(0.04), in: RoundedRectangle(cornerRadius: .corner(14), style: .continuous))

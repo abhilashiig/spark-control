@@ -510,12 +510,14 @@ extension Store {
     }
 
     static func deleteChats(_ ids: Set<UUID>) {
-        Database.shared.transaction { tx in
-            for id in ids {
-                tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
-                tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
-                tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
-            }
+        Database.shared.transaction { deleteChats(ids, tx: $0) }
+    }
+
+    static func deleteChats(_ ids: Set<UUID>, tx: Database) {
+        for id in ids {
+            tx.writeNow("DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE chat_id = ?)", [id.uuidString])
+            tx.writeNow("DELETE FROM messages WHERE chat_id = ?", [id.uuidString])
+            tx.writeNow("DELETE FROM chats WHERE id = ?", [id.uuidString])
         }
     }
 }
@@ -690,10 +692,10 @@ enum Store {
         // Bodies stop at 1 MB; retention later prunes the oldest to bound the disk cost.
         let text = String(decoding: body.prefix(1 << 20), as: UTF8.self)
         Database.shared.runLater("""
-        INSERT INTO requests(id, date, method, path, model, client, user_agent, thinking, status, body)
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+        INSERT INTO requests(id, date, method, path, model, client, user_agent, thinking, status, body_size, body)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
         """, [e.id.uuidString, e.date.timeIntervalSince1970, e.method, e.path, e.model, e.client,
-              e.userAgent, e.thinking, text])
+              e.userAgent, e.thinking, text.utf8.count, text])
         Database.shared.pruneRequestsSoon()
     }
 

@@ -63,7 +63,10 @@ final class ChatStore {
         selection = chats.first?.id
         if let selection { ensureLoaded(selection) } // observers don't fire for init assignments
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if self?.saveTask != nil { self?.flush() } }
+            MainActor.assumeIsolated {
+                if self?.saveTask != nil { self?.flush() }
+                Database.shared.flush() // saves are queued, not awaited: let them land before the process goes
+            }
         }
     }
 
@@ -109,20 +112,22 @@ final class ChatStore {
         saveTask?.cancel()
         saveTask = nil
         // Metadata (title, order, settings) for every chat; message rows only for the ones that changed.
-        // Snapshot first: the transaction body runs on the database queue, not the main actor.
+        // Queued, never awaited: a save (with fsyncs) must not stall the UI. The closures get value
+        // snapshots, since they run on the database queue, not the main actor.
         let rows = chats.enumerated().map { (pos: $0.offset, chat: $0.element) }
-        let content = contentDirty.intersection(loaded)
-        Database.shared.transaction { tx in
+        let dirty = chats.filter { contentDirty.contains($0.id) && loaded.contains($0.id) }
+        contentDirty.subtract(dirty.map(\.id))
+        Database.shared.transactionLater { tx in
             for row in rows { Store.writeChat(row.chat, pos: row.pos, tx: tx) }
         }
-        var done: Set<UUID> = []
-        for id in content {
-            guard let i = index(id) else { continue }
-            if Store.writeChatMessages(chats[i]) { done.insert(id) } else {
-                NSLog("Spark Control: saving chat \(id) failed; it retries with the next save")
+        for c in dirty {
+            Database.shared.transactionLater({ Store.writeChatMessages(c, tx: $0) }) { [weak self] ok in
+                guard !ok else { return }
+                NSLog("Spark Control: saving chat \(c.id) failed; it retries with the next save")
+                // A rolled-back write goes back to dirty so a later save retries it (unless the chat is gone).
+                Task { @MainActor in if self?.loaded.contains(c.id) == true { self?.contentDirty.insert(c.id) } }
             }
         }
-        contentDirty.subtract(done) // rolled-back writes stay dirty so a later save retries them
     }
     func index(_ id: UUID) -> Int? { chats.firstIndex { $0.id == id } }
 
@@ -146,7 +151,7 @@ final class ChatStore {
         loading.subtract(ids)
         contentDirty.subtract(ids)
         Thumbnails.cache = [:]
-        Store.deleteChats(ids)
+        Database.shared.transactionLater { Store.deleteChats(ids, tx: $0) }
         if let s = selection, ids.contains(s) { selection = chats.first?.id }
         save() // the surviving chats' positions change
     }

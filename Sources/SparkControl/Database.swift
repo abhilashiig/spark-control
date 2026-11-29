@@ -56,9 +56,9 @@ final class Database {
             user_agent TEXT NOT NULL DEFAULT '', thinking TEXT, status INTEGER NOT NULL DEFAULT 0,
             duration REAL NOT NULL DEFAULT 0, prompt INTEGER NOT NULL DEFAULT 0, completion INTEGER NOT NULL DEFAULT 0,
             cached INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
-            ttft REAL, decode_time REAL, error TEXT, body TEXT, usage_only INTEGER NOT NULL DEFAULT 0);
+            ttft REAL, decode_time REAL, error TEXT, body_size INTEGER NOT NULL DEFAULT 0, body TEXT,
+            usage_only INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS requests_date ON requests(date DESC);
-        CREATE INDEX IF NOT EXISTS requests_body ON requests(date DESC) WHERE body IS NOT NULL;
         CREATE TABLE IF NOT EXISTS chats(
             id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT 'New Chat', model TEXT NOT NULL DEFAULT '',
             profile TEXT, system TEXT NOT NULL DEFAULT '', updated REAL NOT NULL, effort TEXT, pos INTEGER NOT NULL DEFAULT 0);
@@ -70,6 +70,18 @@ final class Database {
             id TEXT PRIMARY KEY, message_id TEXT NOT NULL, name TEXT NOT NULL,
             kind TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
+        """)
+        // Databases from before body_size: ALTER appends the column after body, so the prune reads it from
+        // the covering index below, never from the row (reaching a column past a 1 MB body walks its pages).
+        if queryNow("SELECT 1 FROM pragma_table_info('requests') WHERE name = 'body_size'").isEmpty {
+            exec("""
+            ALTER TABLE requests ADD COLUMN body_size INTEGER NOT NULL DEFAULT 0;
+            UPDATE requests SET body_size = LENGTH(CAST(body AS BLOB)) WHERE body IS NOT NULL;
+            """)
+        }
+        exec("""
+        DROP INDEX IF EXISTS requests_body;
+        CREATE INDEX IF NOT EXISTS requests_body_size ON requests(date DESC, body_size) WHERE body_size > 0;
         """)
         Store.migrateJSONFiles(self)
         // "In progress" rows left by a previous session can't be running; say so instead of spinning.
@@ -98,6 +110,11 @@ final class Database {
     /// `body` runs on the database queue, so use `writeNow`/`queryNow` there.
     @discardableResult
     func transaction(_ body: (Database) -> Void) -> Bool { queue.sync { transactionNow(body) } }
+
+    /// `transaction` without waiting; `done` gets the outcome on the database queue.
+    func transactionLater(_ body: @escaping (Database) -> Void, done: ((Bool) -> Void)? = nil) {
+        queue.async { let ok = self.transactionNow(body); done?(ok) }
+    }
 
     /// The work of `transaction`, for callers already on the database queue (`openAndMigrate`); `transaction` there would deadlock.
     @discardableResult
@@ -128,9 +145,8 @@ final class Database {
     func flush() { queue.sync {} }
 
     /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals. Both sweeps are index seeks over the partial
-    /// `requests_body` index (costs nothing while nothing is past the cap), and the byte window only
-    /// ever sees a bounded 2,000-row set, never the whole table.
+    /// before their stats so history keeps its totals. The body sweep filters on `body_size > 0`, not
+    /// `body IS NOT NULL`, so it reads only the covering `requests_body_size` index, never a row or a body.
     func pruneRequestsSoon() {
         queue.async {
             self.writesSincePrune += 1
@@ -139,14 +155,13 @@ final class Database {
             // Stats: the newest 50,000 requests are kept.
             self.execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
             // Bodies: the newest 2,000, within a 128 MB byte budget. The inner SELECT applies the LIMIT first
-            // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows;
-            // LENGTH over a BLOB counts bytes, not characters.
+            // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows.
             self.execWrite("""
-            UPDATE requests SET body = NULL WHERE body IS NOT NULL AND (
-                date < (SELECT date FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 1 OFFSET 2000)
+            UPDATE requests SET body = NULL, body_size = 0 WHERE body_size > 0 AND (
+                date < (SELECT date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 1 OFFSET 2000)
                 OR rowid IN (SELECT rowid FROM (
-                    SELECT rowid, SUM(LENGTH(CAST(body AS BLOB))) OVER (ORDER BY date DESC) AS kept FROM (
-                        SELECT rowid, body, date FROM requests WHERE body IS NOT NULL ORDER BY date DESC LIMIT 2000))
+                    SELECT rowid, SUM(body_size) OVER (ORDER BY date DESC) AS kept FROM (
+                        SELECT rowid, body_size, date FROM requests WHERE body_size > 0 ORDER BY date DESC LIMIT 2000))
                     WHERE kept > 128 * 1024 * 1024));
             """, [])
         }
@@ -229,7 +244,10 @@ final class Database {
                     switch sqlite3_column_type(stmt, col) {
                     case SQLITE_INTEGER: row.append(Int(sqlite3_column_int64(stmt, col)))
                     case SQLITE_FLOAT: row.append(sqlite3_column_double(stmt, col))
-                    case SQLITE_TEXT: row.append(String(cString: sqlite3_column_text(stmt, col)))
+                    case SQLITE_TEXT: // by byte count: String(cString:) would stop at an embedded NUL
+                        let text = sqlite3_column_text(stmt, col)
+                        let n = Int(sqlite3_column_bytes(stmt, col))
+                        row.append(String(decoding: UnsafeBufferPointer(start: text, count: n), as: UTF8.self))
                     case SQLITE_BLOB:
                         let n = Int(sqlite3_column_bytes(stmt, col))
                         row.append(n == 0 ? Data() : Data(bytes: sqlite3_column_blob(stmt, col), count: n))
@@ -255,7 +273,8 @@ final class Database {
         case let v as Int64: sqlite3_bind_int64(stmt, i, v)
         case let v as Double: sqlite3_bind_double(stmt, i, v)
         case let v as String:
-            _ = v.withCString { sqlite3_bind_text(stmt, i, $0, -1, Self.transient) }
+            // The byte count, not -1: -1 would stop at an embedded NUL and silently truncate the text.
+            _ = v.withCString { sqlite3_bind_text(stmt, i, $0, Int32(v.utf8.count), Self.transient) }
         case let v as Data:
             // An empty Data's baseAddress is nil, which sqlite treats as bind_null — that fails a NOT NULL
             // blob column; a zeroblob of length 0 is a genuine empty BLOB.

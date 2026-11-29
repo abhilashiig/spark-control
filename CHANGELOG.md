@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-11-29
+
 ### Added
 - Requests survive app restarts. The Requests page keeps your recent gateway history, and a request's body loads from disk only when you open it.
 

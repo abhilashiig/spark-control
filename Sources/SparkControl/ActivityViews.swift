@@ -319,8 +319,10 @@ private struct RequestDetail: View {
     @State private var copied = false
     @State private var expanded: Set<Int> = []
     /// Read from the database when the panel opens; bodies are never kept in the list itself.
-    /// nil either while loading or once retention has dropped an old one.
+    /// `bodyRead` separates "still reading" from "retention dropped it" so the panel never claims
+    /// the former, and Copy as cURL never copies a bodiless command.
     @State private var loadedBody: String?
+    @State private var bodyRead = false
 
     enum Tab: String, CaseIterable { case request = "Request", json = "JSON", response = "Response", headers = "Headers" }
 
@@ -370,10 +372,11 @@ private struct RequestDetail: View {
                 }
             }
         }
-        .onChange(of: entry.id) { expanded = []; loadedBody = nil } // never show the previous request's body while reading
+        .onChange(of: entry.id) { expanded = []; loadedBody = nil; bodyRead = false } // never show the previous request's body while reading
         .task(id: entry.id) {
             let id = entry.id
             loadedBody = await Task.detached(priority: .userInitiated) { Store.requestBody(id) }.value
+            bodyRead = true
         }
     }
 
@@ -460,10 +463,11 @@ private struct RequestDetail: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.link)
+                    .disabled(!bodyRead) // until the read lands, there is no body to copy
                 }
                 .font(.system(size: 12))
             }
-            let obj = (try? JSONSerialization.jsonObject(with: Data((loadedBody ?? "").utf8))) as? [String: Any]
+            let obj = bodyRead ? (try? JSONSerialization.jsonObject(with: Data((loadedBody ?? "").utf8))) as? [String: Any] : nil
             let messages = obj.map(Transform.messages) ?? []
             if tab == .request, let obj, !messages.isEmpty {
                 conversation(obj, messages)
@@ -542,6 +546,7 @@ private struct RequestDetail: View {
     private func text(_ e: RequestEntry, _ tab: Tab) -> String {
         switch tab {
         case .request, .json:
+            guard bodyRead else { return "(reading…)" }
             let body: String? = loadedBody ?? (e.method == "GET" ? "" : nil)
             guard let body else { return "(not kept, older requests drop their body to save disk)" }
             let cut = body.utf8.count >= (1 << 20) - 3 // kept bodies stop at 1 MB
@@ -687,6 +692,8 @@ struct UsageView: View {
     @State private var confirmReset = false
     /// Read from the database for the chosen period; the app never keeps the whole history in memory.
     @State private var records: [UsageRecord] = []
+    /// The highest request rowid read so far; later reloads fetch only rows past it.
+    @State private var usageCursor = -1
     /// The pending debounced reload; one quiet moment's requests trigger a single read, not one each.
     @State private var reloadTask: Task<Void, Never>?
 
@@ -796,8 +803,11 @@ struct UsageView: View {
         }
         .background(Color.pageBackground)
         .task(id: period) {
+            reloadTask?.cancel()
             let since = period.since
-            records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+            let page = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+            records = page.records
+            usageCursor = page.cursor
         }
         .onChange(of: state.requestVersion) { reloadSoon() }
         .onDisappear { reloadTask?.cancel() }
@@ -810,14 +820,19 @@ struct UsageView: View {
 
     static func tps(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 100 ? 1 : 0))) + " tok/s" }
 
-    /// Reload the page's records a beat after activity settles, so a burst of finished requests costs one read.
+    /// Reload a beat after activity settles, and only what arrived since the last read: a burst of
+    /// finished requests costs one small query, not a re-fetch of the whole history.
     private func reloadSoon() {
         reloadTask?.cancel()
         reloadTask = Task {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             let since = period.since
-            records = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since) }.value
+            let after = usageCursor
+            let page = await Task.detached(priority: .userInitiated) { Store.loadUsage(since: since, afterRowid: after) }.value
+            guard !page.records.isEmpty else { usageCursor = page.cursor; return }
+            records += page.records
+            usageCursor = page.cursor
         }
     }
     static func secs(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(v < 10 ? 2 : 1))) + "s" }

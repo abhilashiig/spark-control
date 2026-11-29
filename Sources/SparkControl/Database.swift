@@ -11,7 +11,8 @@ final class Database {
     static let shared = Database()
 
     /// The database holds API keys, like the old config.json: the folder is 0700, the file 0600.
-    /// (journal_mode=DELETE leaves no sidecar files behind, so nothing else needs chmod'ing.)
+    /// Rollback journals briefly exist inside the folder during a write, so the folder mode — not the
+    /// file mode — is what keeps a stray journal copy of the keys out of other users' hands.
     static var file: URL { Store.dir.appending(path: "spark-control.sqlite3") }
 
     private let queue = DispatchQueue(label: "sparkcontrol.database")
@@ -42,9 +43,11 @@ final class Database {
             return
         }
         if fresh { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.file.path) }
-        // journal_mode=DELETE keeps a single file (no -wal/-shm to chmod); cascades are hand-written DELETEs,
-        // so no foreign_keys pragma is needed.
-        exec("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL;")
+        // synchronous stays at SQLite's default (FULL): one database file now holds everything the
+        // old separate .atomic JSON writes protected from each other, and the .migrated backups stop
+        // being current after the first launch — a power loss mid-commit must not cost the whole store.
+        // journal_mode=DELETE keeps everything in the owner-only folder (no -wal outside it).
+        exec("PRAGMA journal_mode=DELETE;")
         exec("""
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS requests(
@@ -161,17 +164,17 @@ final class Database {
         try? Data(contentsOf: Store.dir.appending(path: name))
     }
 
-    /// Move an imported (or unreadable) old JSON file aside as a backup, never delete it.
+    /// Move an imported (or unreadable) old JSON file aside as a backup, never delete it: a file that
+    /// resists moving must stay for the next launch's retry, not vanish behind a failed rename.
     func retireJSONFile(_ name: String) {
+        let fm = FileManager.default
         let url = Store.dir.appending(path: name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        var backup = Store.dir.appending(path: name + ".migrated")
-        if FileManager.default.fileExists(atPath: backup.path) {
-            backup = Store.dir.appending(path: "\(name).migrated-\(Int(Date().timeIntervalSince1970))")
-        }
-        if (try? FileManager.default.moveItem(at: url, to: backup)) == nil {
-            try? FileManager.default.removeItem(at: url)
-        }
+        guard fm.fileExists(atPath: url.path) else { return }
+        let stamp = Int(Date().timeIntervalSince1970)
+        var candidates = [Store.dir.appending(path: name + ".migrated")]
+        candidates += (0...9).map { Store.dir.appending(path: "\(name).migrated-\(stamp)-\($0)") }
+        for backup in candidates where (try? fm.moveItem(at: url, to: backup)) != nil { return }
+        NSLog("Spark Control: couldn't move \(name) aside; it stays in place")
     }
 
     // MARK: sqlite plumbing (only ever called on `queue`)

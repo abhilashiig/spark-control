@@ -930,7 +930,7 @@ check(!FileManager.default.fileExists(atPath: Store.configURL.path)
       && FileManager.default.fileExists(atPath: Store.dir.appending(path: "config.json.migrated").path),
       "the old config.json is kept as a backup, not in use")
 check(Store.loadBenchmarks()[benchID] != nil, "benchmarks.json migrates into the database")
-check(Store.loadUsage(since: .distantPast).count == 2, "usage.jsonl history migrates into the database")
+check(Store.loadUsage(since: .distantPast).records.count == 2, "usage.jsonl history migrates into the database")
 check(Store.loadRequests().isEmpty, "migrated usage rows stay out of the Requests list")
 check(Store.chatMetadatas().map(\.id) == [migratedChatID],
       "chats.json imports chat by chat: the unreadable one is skipped, not fatal")
@@ -958,11 +958,24 @@ let listed = Store.loadRequests()
 check(listed.count == 1 && listed[0].id == entry.id && listed[0].status == 200 && listed[0].prompt == 7
       && listed[0].thinking == "Off", "requests persist across (re)loads")
 check(Store.requestBody(entry.id) == #"{"model":"m"}"#, "a request body loads when inspected")
-check(Store.loadUsage(since: .distantPast).contains { $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" },
+check(Store.loadUsage(since: .distantPast).records.contains { $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" },
       "usage totals read from the request table")
 check(Store.dayUsage(model: "m").requests == 1, "a model's 24h stats read from the request table")
 Store.resetUsage()
-check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")
+check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).records.isEmpty, "resetting usage clears the history")
+// The Usage page's cursor: a reload asks only for rows past the last read, never re-fetching history.
+do {
+    let page = Store.loadUsage(since: .distantPast)
+    let later = RequestEntry(method: "POST", path: "/v1/embeddings", model: "later-m", client: "Kilo", userAgent: "ua", thinking: nil)
+    Store.insertRequest(later, body: Data("{}".utf8))
+    var done = later
+    done.status = 200; done.prompt = 4; done.completion = 1
+    Store.finishRequest(done)
+    Database.shared.flush()
+    let fresh = Store.loadUsage(since: .distantPast, afterRowid: page.cursor)
+    check(fresh.records.count == 1 && fresh.records[0].model == "later-m" && fresh.cursor > page.cursor,
+          "usage reloads only what arrived since the last read")
+}
 
 // Chats: metadata and messages/attachments in the database, images as raw blobs, cascade deletes.
 Store.deleteChats([migratedChatID]) // keep the list for just this section's chat

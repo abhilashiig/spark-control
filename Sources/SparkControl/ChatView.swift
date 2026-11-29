@@ -109,9 +109,11 @@ final class ChatStore {
         saveTask?.cancel()
         saveTask = nil
         // Metadata (title, order, settings) for every chat; message rows only for the ones that changed.
+        // Snapshot first: the transaction body runs on the database queue, not the main actor.
+        let rows = chats.enumerated().map { (pos: $0.offset, chat: $0.element) }
         let content = contentDirty.intersection(loaded)
         Database.shared.transaction { tx in
-            for (pos, c) in chats.enumerated() { Store.writeChat(c, pos: pos, tx: tx) }
+            for row in rows { Store.writeChat(row.chat, pos: row.pos, tx: tx) }
         }
         var done: Set<UUID> = []
         for id in content {

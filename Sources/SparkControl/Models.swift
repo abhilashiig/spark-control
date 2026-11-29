@@ -651,15 +651,17 @@ enum Store {
             c.recipes.removeAll(where: \.isBlank)
             if FileManager.default.fileExists(atPath: legacyProfilesURL.path) {
                 save(c)
+                Database.shared.flush() // the profiles ride this write: let it land before deleting their only copy
                 try? FileManager.default.removeItem(at: legacyProfilesURL)
             }
             return c
         }
         // Never silently overwrite a config we couldn't read: set it aside to look at, then start fresh.
-        // The stored value goes too, or every launch would write another unreadable file.
+        // The stored value is replaced with the same seed that is returned, or every launch would
+        // write another unreadable file and the two would keep disagreeing.
         let note = dir.appending(path: "config.unreadable-\(Int(Date().timeIntervalSince1970)).json")
         try? text.write(to: note, atomically: true, encoding: .utf8)
-        Database.shared.kvSetLater("config", "{\"recipes\":[]}") // decodes as a clean empty config; a save replaces it
+        save(.seed)
         return .seed
     }
 
@@ -741,16 +743,22 @@ enum Store {
         return row.first as? String
     }
 
-    static func loadUsage(since: Date) -> [UsageRecord] {
-        Database.shared.rows("""
-        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
-        FROM requests WHERE (prompt > 0 OR completion > 0) AND date >= ?
-        """, [since.timeIntervalSince1970]).map { row in
-            UsageRecord(date: Date(timeIntervalSince1970: row[0] as? Double ?? 0), model: row[1] as? String ?? "",
-                        client: (row[2] as? String)?.nilIfEmpty, prompt: row[3] as? Int ?? 0, completion: row[4] as? Int ?? 0,
-                        cached: row[5] as? Int, reasoning: row[6] as? Int, cost: row[7] as? Double ?? 0,
-                        ttft: row[8] as? Double, decodeTime: row[9] as? Double)
+    /// Usage rows since a date, newest of them last; returns the highest rowid read so a caller can
+    /// ask again with `afterRowid` and only get what arrived since — a reload never re-reads history.
+    static func loadUsage(since: Date = .distantPast, afterRowid: Int = -1) -> (records: [UsageRecord], cursor: Int) {
+        var cursor = afterRowid
+        let rows = Database.shared.rows("""
+        SELECT rowid, date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
+        FROM requests WHERE rowid > ? AND (prompt > 0 OR completion > 0) AND date >= ? ORDER BY rowid
+        """, [afterRowid, since.timeIntervalSince1970])
+        let records = rows.map { row in
+            cursor = max(cursor, row[0] as? Int ?? 0)
+            return UsageRecord(date: Date(timeIntervalSince1970: row[1] as? Double ?? 0), model: row[2] as? String ?? "",
+                               client: (row[3] as? String)?.nilIfEmpty, prompt: row[4] as? Int ?? 0, completion: row[5] as? Int ?? 0,
+                               cached: row[6] as? Int, reasoning: row[7] as? Int, cost: row[8] as? Double ?? 0,
+                               ttft: row[9] as? Double, decodeTime: row[10] as? Double)
         }
+        return (records, cursor)
     }
 
     /// A model's last-24-h figures, straight from the request table so the model page never loads history into memory.

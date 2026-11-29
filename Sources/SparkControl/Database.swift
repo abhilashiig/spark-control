@@ -133,8 +133,8 @@ final class Database {
     /// A barrier: waits for every queued `runLater` write to land. Called before the app terminates.
     func flush() { queue.sync {} }
 
-    /// Request rows survive restarts; prune the oldest past the retention caps, dropping bodies
-    /// before their stats so history keeps its totals. The body sweep finds its candidates through the
+    /// Request rows survive restarts and are kept forever, so usage totals cover any range (a row is
+    /// ~350 bytes, ~40 MB a year at ~300 requests a day); only bodies are pruned. The sweep finds its candidates through the
     /// covering `requests_body_size` index (filtering on `body_size > 0`, not `body IS NOT NULL`), so
     /// it touches no row or body except the ones it prunes.
     func pruneRequestsSoon() {
@@ -150,8 +150,6 @@ final class Database {
 
     private func pruneNow() {
         writesSincePrune = 0
-        // Stats: the newest 50,000 requests are kept.
-        execWrite("DELETE FROM requests WHERE date < (SELECT date FROM requests ORDER BY date DESC LIMIT 1 OFFSET 50000)", [])
         // Bodies: the newest 2,000, within a 128 MB byte budget. The inner SELECT applies the LIMIT first
         // (a window can't share a query block with its own LIMIT), so the sum only sees those 2,000 rows.
         execWrite("""

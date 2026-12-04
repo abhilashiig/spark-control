@@ -988,12 +988,13 @@ for (name, s) in [("backup status", Backup.statusScript), ("backup prepare", Bac
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
-let bkHome = FileManager.default.temporaryDirectory.appending(path: "selfcheck-backup-\(getpid())")
+// The real path: the job resolves links, and macOS's temporary folder is under one (/var → /private/var).
+let bkHome = URL(fileURLWithPath: String(cString: realpath(FileManager.default.temporaryDirectory.path, nil))).appending(path: "selfcheck-backup-\(getpid())")
 let bkBin = bkHome.appending(path: "bin")
 for d in ["bin", "drive/SparkBackups/spark1/notes", ".cache/huggingface/hub", "proj", "notes"] {
     try! FileManager.default.createDirectory(at: bkHome.appending(path: d), withIntermediateDirectories: true)
 }
-for (n, body) in [("rsync", #"echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d""#),
+for (n, body) in [("rsync", #"[ "$1" = -aHn ] && { echo "Total transferred file size: ${BK_SIZE:-1,000} bytes"; exit; }; echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d""#),
                   ("du", #"printf '100\t%s\n' "$2""#), ("df", #"printf 'h\nx 1 1 1000 1%% /\n'"#), ("hostname", "echo spark1")] {
     try! "#!/bin/bash\n\(body)\n".write(to: bkBin.appending(path: n), atomically: true, encoding: .utf8)
     try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bkBin.appending(path: n).path)
@@ -1012,6 +1013,15 @@ check(rsyncArgs.split(separator: "\n").count == 4 && !rsyncArgs.contains("--dele
       && rsyncArgs.contains("--exclude=*.incomplete --exclude=.locks/ \(bkHome.path)/.cache/huggingface/hub/ \(bkMounted.mount!)/SparkBackups/spark1/huggingface-hub/")
       && rsyncArgs.contains("\(bkHome.path)/proj/ \(bkMounted.mount!)/SparkBackups/spark1/proj/"), "backups copy without deleting: \(rsyncArgs)")
 check(Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first?.state == .done, "the backup finished")
+var bkFull = bkEnv
+bkFull["BK_SIZE"] = "1,001"
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkFull)
+let bkFailed = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
+check(bkFailed?.state == .failed && bkFailed?.last.contains("Not enough space for proj") == true, "a backup bigger than the free space stops before copying: \(String(describing: bkFailed))")
+_ = bash(Jobs.dismiss(Backup.backupKey(bkMounted)), env: bkEnv)
+_ = bash(Backup.backupScript(bkMounted, sources: ["~"]) + "\nwait", env: bkEnv)
+let homeArgs = (try? String(contentsOf: bkHome.appending(path: "rsync-args"), encoding: .utf8))?.split(separator: "\n").last ?? ""
+check(homeArgs.contains("--exclude=/.cache/huggingface/hub/ --exclude=/drive/ "), "backing up the home folder leaves out the cache and the drive: \(homeArgs)")
 try? FileManager.default.removeItem(at: bkHome.appending(path: "rsync-args"))
 var bkRestore = bkSaved
 (bkRestore.mount, bkRestore.host) = (bkMounted.mount!, "spark1")

@@ -106,7 +106,9 @@ struct BackupView: View {
     private var drives: [Backup.Drive] { status?.drives ?? [] }
     private var ready: [Backup.Drive] { drives.filter { $0.linux && $0.mount != nil } }
     private var drive: Backup.Drive? { ready.first { $0.id == driveID } ?? ready.first }
-    private var busy: Bool { working || status?.running == true || state.route == nil || status?.rsync == false }
+    private var busy: Bool { working || status?.running == true || state.route == nil }
+    /// Backups and restores also need rsync; mounting and ejecting don't.
+    private var cantCopy: Bool { busy || status?.rsync == false }
     private var folders: [Backup.Folder] { status?.folders ?? [] }
 
     var body: some View {
@@ -157,7 +159,7 @@ struct BackupView: View {
                 .disabled(state.route == nil)
             Button("Back Up All") { backUp(folders.filter { $0.bytes != nil }.map(\.source)) }
                 .buttonStyle(.borderedProminent)
-                .disabled(drive == nil || busy || !folders.contains { $0.bytes != nil } || tooBig(folders))
+                .disabled(drive == nil || cantCopy || !folders.contains { $0.bytes != nil } || tooBig(folders))
         }
         .task {
             await state.backupRefresh()
@@ -203,7 +205,8 @@ struct BackupView: View {
         return status?.saved.first { $0.mount == drive.mount && $0.host == status?.host && $0.source == f.source }
     }
 
-    /// More than the drive has free, counting what's already backed up there.
+    /// Clearly more than the drive has free, counting what's already backed up there. Only a first look: files gone
+    /// from the Spark but kept in the backup make it low, so the backup itself measures with a dry run.
     private func tooBig(_ fs: [Backup.Folder]) -> Bool {
         fs.reduce(Int64(0)) { $0 + max(0, ($1.bytes ?? 0) - (last($1)?.bytes ?? 0)) } > (drive?.free ?? .max)
     }
@@ -298,7 +301,7 @@ struct BackupView: View {
                     .help("Stop backing up this folder. Nothing is deleted.")
             }
             Button("Back Up") { backUp([f.source]) }
-                .disabled(drive == nil || busy || f.bytes == nil || big)
+                .disabled(drive == nil || cantCopy || f.bytes == nil || big)
         }
         .padding(.vertical, 2)
     }
@@ -315,7 +318,7 @@ struct BackupView: View {
                 Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Button("Restore…") { restoring = s }.disabled(busy)
+            Button("Restore…") { restoring = s }.disabled(cantCopy)
         }
         .padding(.vertical, 2)
     }

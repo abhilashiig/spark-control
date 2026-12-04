@@ -170,6 +170,8 @@ enum Backup {
                 head + """
             U=$1 G=$2 HOST=$3
             if [ -z "$M" ]; then M="/mnt/spark-backup/${DEV##*/}"; mkdir -p "$M"; mount "$DEV" "$M"; fi
+            # The drive may come from anywhere: a link here would point root's chmod and chown at the Spark's own folders.
+            for f in "$M/\(root)" "$M/\(root)/$HOST"; do [ ! -L "$f" ] || { echo "$f on the drive is a link. Remove it, then retry."; exit 1; }; done
             [ -d "$M/\(root)" ] || mkdir "$M/\(root)"
             [ "$(stat -c %u "$M/\(root)")" = "$U" ] || chmod 1777 "$M/\(root)"
             [ -d "$M/\(root)/$HOST" ] || install -d -o "$U" -g "$G" "$M/\(root)/$HOST"
@@ -189,31 +191,37 @@ enum Backup {
     static func backupKey(_ d: Drive) -> String { Jobs.key("backup", String(d.device.split(separator: "/").last ?? "drive")) }
     static func restoreKey(_ s: Saved) -> String { Jobs.key("restore", s.name) }
 
-    /// `need BYTES DIR WHAT` fails unless DIR's file system has BYTES free.
-    private static let need = #"""
-    need() {
-      local free; free=$(df -PB1 "$2" | awk 'NR==2{print $4}')
-      [ "$1" -le "${free:-0}" ] || { echo "✗ Not enough space for $3: needs $(numfmt --to=iec "$1")B, $(numfmt --to=iec "${free:-0}")B free."; exit 1; }
+    /// `copy SRC DST WHAT [rsync flags]` copies SRC's contents into DST. A dry run first measures what would really
+    /// be copied (files kept on one side but gone from the other don't offset new ones), and stops unless it fits.
+    private static let copy = #"""
+    copy() {
+      local s=$1 t=$2 w=$3 e bytes free; shift 3
+      e=$t; while [ ! -d "$e" ]; do e=${e%/*}; e=${e:-/}; done
+      bytes=$(rsync -aHn --stats "$@" "$s/" "$t/" | awk -F': ' '/^Total transferred file size/ {gsub(/[^0-9]/, "", $2); print $2}')
+      free=$(df -PB1 "$e" | awk 'NR==2{print $4}')
+      [ "${bytes:-0}" -le "${free:-0}" ] || { echo "✗ Not enough space for $w: needs $(numfmt --to=iec "${bytes:-0}")B, $(numfmt --to=iec "${free:-0}")B free."; exit 1; }
+      mkdir -p "$t" && rsync -aH --no-inc-recursive --info=progress2 "$@" "$s/" "$t/"
     }
-    size() { du -sb "$1" 2>/dev/null | cut -f1; }
 
     """#
 
     /// Backs up each source in turn into `SparkBackups/<host>/<name>`. A folder keeps its name across backups through
     /// the `.spark-control` list (name, source, time of the last finished backup), written before copying so an
     /// interrupted backup resumes in the same folder. rsync copies only what changed and deletes nothing.
-    /// Unfinished downloads and hf's lock files are left out of the cache.
+    /// Unfinished downloads and hf's lock files are left out of the cache. A folder holding the cache or the drive
+    /// itself (say ~ or /media) leaves those out, so the cache isn't copied twice and the drive never copies itself.
     static func backupScript(_ d: Drive, sources: [String]) -> String {
-        Jobs.launch(backupKey(d), prelude + need + """
+        Jobs.launch(backupKey(d), prelude + copy + """
         trap 'rm -f "$D/$K.step"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
-        R=\(SSH.quote(d.mount ?? "/nonexistent"))/\(root)/$HOST; MF="$R/.spark-control"
+        M=\(SSH.quote(d.mount ?? "/nonexistent")); R="$M/\(root)/$HOST"; MF="$R/.spark-control"
         mkdir -p "$R" && touch "$MF" || exit 1
         set -- \(sources.map(SSH.quote).joined(separator: " "))
         i=0
         for s in "$@"; do
           i=$((i + 1)); p=$(src "$s")
           [ -d "$p" ] || { echo "✗ $p isn't on the Spark."; exit 1; }
+          p=$(cd "$p" && pwd -P)
           n=$(awk -F'\\t' -v s="$s" '$2 == s {print $1; exit}' "$MF")
           if [ -z "$n" ]; then
             if [ "$s" = hf ]; then b=huggingface-hub; else b=${p##*/}; b=${b#.}; fi
@@ -221,10 +229,12 @@ enum Backup {
             while [ -e "$R/$n" ] || awk -F'\\t' -v n="$n" '$1 == n {f = 1} END {exit !f}' "$MF"; do n=$b-$j; j=$((j + 1)); done
             printf '%s\\t%s\\t\\n' "$n" "$s" >> "$MF"
           fi
-          have=$(size "$R/$n"); need $(( $(size "$p") - ${have:-0} )) "$R" "$(basename "$p")"
           echo "$i/$#|$n" > "$D/$K.step"
           x=(); [ "$s" = hf ] && x=(--exclude='*.incomplete' --exclude=.locks/)
-          rsync -aH --no-inc-recursive --info=progress2 "${x[@]}" "$p/" "$R/$n/" || exit 1
+          for o in "$(cd "$H" 2>/dev/null && pwd -P)" "$(cd "$M" && pwd -P)"; do
+            case "$o/" in "$p/"?*) x+=(--exclude="/${o#"$p/"}/");; esac
+          done
+          copy "$p" "$R/$n" "$(basename "$p")" "${x[@]}" || exit 1
           awk -F'\\t' -v OFS='\\t' -v n="$n" -v t="$(date +%s)" '$1 == n {$3 = t} {print}' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"
         done
         sync; touch "$D/$K.ok"
@@ -234,15 +244,13 @@ enum Backup {
     /// Copies a backup back to where it came from on this Spark (the cache to this Spark's cache), merged per `merge`.
     /// Files only on the Spark are kept whatever the choice.
     static func restoreScript(_ s: Saved, merge: Merge) -> String {
-        Jobs.launch(restoreKey(s), prelude + need + """
+        Jobs.launch(restoreKey(s), prelude + copy + """
         trap 'rm -f "$D/$K.step"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
         S=\(SSH.quote("\(s.mount)/\(root)/\(s.host)/\(s.name)")); T=$(src \(SSH.quote(s.source)))
         [ -d "$S" ] || { echo "✗ The backup isn't on the drive any more."; exit 1; }
-        e=$T; while [ ! -d "$e" ]; do e=${e%/*}; e=${e:-/}; done
-        have=$(size "$T"); need $(( $(size "$S") - ${have:-0} )) "$e" "$(basename "$T")"
         echo "1/1|\(s.name)" > "$D/$K.step"
-        mkdir -p "$T" && rsync -aH --no-inc-recursive --info=progress2\(merge.flag) "$S/" "$T/" && sync && touch "$D/$K.ok"
+        copy "$S" "$T" "$(basename "$T")"\(merge.flag) && sync && touch "$D/$K.ok"
         """)
     }
 
@@ -262,8 +270,7 @@ enum Backup {
         [ -d "$p" ] || { echo "There's no folder at $p on the Spark."; exit 1; }
         p=$(cd "$p" && pwd -P)
         [ "$p" != / ] || { echo "Choose a folder, not the whole disk."; exit 1; }
-        k=$(lsblk -no PKNAME "$(df -P "$p" | awk 'NR==2{print $1}')" 2>/dev/null | head -1)
-        [ -n "$k" ] && [ "$(lsblk -dno TRAN "/dev/$k" | tr -d ' ')" = usb ] && { echo "That folder is on a USB drive."; exit 1; }
+        lsblk -sno TRAN "$(df -P "$p" | awk 'NR==2{print $1}')" 2>/dev/null | grep -qw usb && { echo "That folder is on a USB drive."; exit 1; }
         case "$p" in "$HOME") s="~";; "$HOME"/*) s="~/${p#"$HOME"/}";; *) s=$p;; esac
         [ "$p" = "$(src hf)" ] && { echo "The Hugging Face cache is already backed up."; exit 1; }
         mkdir -p "${F%/*}"; touch "$F"; grep -qxF -- "$s" "$F" || echo "$s" >> "$F"

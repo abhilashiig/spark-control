@@ -76,6 +76,20 @@ enum VLLM {
               flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
               window: 1_048_576, startWindow: 262_144, memoryGB: 98, baseGB: 79.7, kvGBPerMillion: 14.55,
               note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Needs ~80 GB plus its context (~15 GB per 1M tokens). Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed."),
+        // The entry above, tuned by A/B on a GB10 (2026-12-04, batch 1, 30k-token prompt): an NVFP4 copy of the drafter's
+        // lm_head (read on every draft step) took decode from 36 to 45 tok/s; 16384 batched tokens lifted MTP's 2048-token
+        // prefill cap, 24 s → 15 s to first token. Measured no gain: 4 drafts (41 tok/s); b12x over the default Marlin
+        // kernel for the head. --moe-backend marlin decodes at 51 tok/s but takes 39 s to first token.
+        // Measured: 75.9 GiB besides the KV cache at 262k, 1.7 GiB more than the entry above.
+        Model(id: "qwen4-35b-a3b-fast", name: "Qwen4 35B-A3B Fast",
+              repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
+              image: qwen4Image,
+              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4""#,
+              parsers: qwen4Parsers,
+              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8",
+                      "--max-num-batched-tokens", "16384"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 98, baseGB: 81.5, kvGBPerMillion: 14.55,
+              note: "The official FP8 above with an NVFP4 copy of its drafter's output layer and a larger prefill batch: about 25% faster decode (45 vs 36 tok/s on a GB10) and long prompts read a third faster, with the same output. Uses the same weights and image, so nothing new to download if that one is."),
         // ModelOpt MIXED_PRECISION: NVFP4 routed experts + FP8 PLE N-gram table, BF16 attention/vision/MTP (~26.4 GB GPU + 20.5 GB host RAM).
         // Measured on a GB10 (2026-12-04, 262k): 61.6 GiB besides the KV cache, 13.55 GiB KV per 1M tokens; starts at 0.62.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",

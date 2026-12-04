@@ -546,6 +546,12 @@ check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041
       && VLLM.downloadScript(vq4).contains("docker pull " + vq4.image!) && VLLM.deleteScript(vq4).contains("docker rmi " + vq4.image!)
       && VLLM.statusLines.contains("IMG='" + vq4.image! + "' m 'vllm-qwen4-35b-a3b'"),
       "Qwen4 35B-A3B runs on its preview image with qwen4 parsers, FP8 KV cache, MTP x3 and 1M context starting at 262k")
+let vq4f = VLLM.model("qwen4-35b-a3b-fast")!, vq4fStart = VLLM.startCommand(vq4f, port: 18307, name: "qwen4-35b-a3b-fast")
+check(vq4fStart == vq4Start.replacingOccurrences(of: "qwen4-35b-a3b", with: "qwen4-35b-a3b-fast").replacingOccurrences(of: "-p 18305:", with: "-p 18307:")
+        .replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
+        .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#)
+      && vq4f.repo.id == vq4.repo.id && vq4f.repo.revision == vq4.repo.revision && !vq4Start.contains("draft_lm_head"),
+      "Qwen4 35B-A3B Fast is the FP8 entry's command plus the NVFP4 drafter head and 16k batched tokens, on the same weights")
 let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
 check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")

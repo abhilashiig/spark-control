@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-04
+
 ### Added
 - Backup: a new page for backing up the Spark's Hugging Face cache and folders you choose to an SSD plugged into the Spark's USB-C port (ext4, btrfs, xfs or f2fs). Backups go to `SparkBackups/<hostname>` on the drive, copy only what changed and never delete anything there. Mount and eject the drive from the page, format a drive as ext4 (after confirming the erase), and restore any backup with a choice of keeping newer files, adding missing files only, or replacing with the backup.
 

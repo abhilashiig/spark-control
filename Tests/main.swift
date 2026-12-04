@@ -1022,7 +1022,7 @@ for d in ["bin", "drive/SparkBackups/spark1/notes", ".cache/huggingface/hub", "p
     try! FileManager.default.createDirectory(at: bkHome.appending(path: d), withIntermediateDirectories: true)
 }
 for (n, body) in [("rsync", #"[ "$1" = -aHn ] && { echo "Total transferred file size: ${BK_SIZE:-1,000} bytes"; exit; }; echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d"; [ -z "$BK_ERR" ] || { printf '%s\nrsync error: some files/attrs were not transferred (code 23)\n' "$BK_ERR" >&2; }; exit ${BK_RC:-0}"#),
-                  ("du", #"printf '100\t%s\n' "$2""#), ("df", #"printf 'h\nx 1 1 1000 1%% /\n'"#), ("hostname", "echo spark1")] {
+                  ("du", #"printf '100\t%s\n' "$2""#), ("stat", #"echo "${STAT_OWNER:-root}""#), ("df", #"printf 'h\nx 1 1 1000 1%% /\n'"#), ("hostname", "echo spark1")] {
     try! "#!/bin/bash\n\(body)\n".write(to: bkBin.appending(path: n), atomically: true, encoding: .utf8)
     try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bkBin.appending(path: n).path)
 }
@@ -1051,18 +1051,30 @@ var bkDenied = bkEnv
 (bkDenied["BK_RC"], bkDenied["BK_ERR"]) = ("23", "rsync: [sender] send_files failed to open \"\(bkHome.path)/proj/sub/t.json\": Permission denied (13)")
 _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkDenied)
 let denied = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
-check(denied?.state == .failed && denied?.last == "✗ 1 file in proj couldn't be copied (permission denied): sub/t.json. Fix with: sudo chown -R \(NSUserName()): '\(bkHome.path)/proj/sub'",
+check(denied?.state == .failed && denied?.last == "✗ 1 file in proj couldn't be copied (permission denied): sub/t.json, owned by root. Fix with: sudo chown -R \(NSUserName()): \(bkHome.path)/proj/sub",
       "an unreadable file is named with the chown that fixes it: \(String(describing: denied))")
 check(bash(Backup.quickScript, env: bkEnv).1.contains("STEP|backup-sda1|1/1|proj"), "a failed backup keeps which folder it was on")
 _ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
 check(!bash(Backup.quickScript, env: bkEnv).1.contains("STEP|"), "dismissing clears it")
-// No chown advice outside the home folder, nor when rsync names no file.
-for err in ["rsync: [sender] change_dir \"/etc/x\" failed: Permission denied (13)", "rsync: opendir failed: Permission denied (13)"] {
+// The chown is quoted for the shell, whatever the folder is called.
+try! FileManager.default.createDirectory(at: bkHome.appending(path: "Mike's notes"), withIntermediateDirectories: true)
+var bkQuote = bkEnv
+(bkQuote["BK_RC"], bkQuote["BK_ERR"]) = ("23", "rsync: [sender] send_files failed to open \"\(bkHome.path)/Mike's notes/a b/x\": Permission denied (13)")
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/Mike's notes"]) + "\nwait", env: bkQuote)
+let quoted = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first?.last ?? ""
+check(quoted.hasSuffix(#"/Mike\'s\ notes/a\ b"#), "the chown path is shell-quoted: \(quoted)")
+_ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
+// No chown advice outside the home folder, when rsync names no file, for files not root's, or when rsync failed for
+// another reason (here the drive gone) even though a file was also denied.
+for (err, code, owner) in [("rsync: [sender] change_dir \"/etc/x\" failed: Permission denied (13)", "23", "root"), ("rsync: opendir failed: Permission denied (13)", "23", "root"),
+                           ("rsync: [sender] send_files failed to open \"\(bkHome.path)/proj/db/x\": Permission denied (13)", "23", "postgres"),
+                           ("rsync: [sender] send_files failed to open \"\(bkHome.path)/proj/db/x\": Permission denied (13)\nrsync: write failed: Input/output error (5)", "11", "root")] {
     var e = bkEnv
-    (e["BK_RC"], e["BK_ERR"]) = ("23", err)
+    (e["BK_RC"], e["BK_ERR"], e["STAT_OWNER"]) = (code, err, owner)
     _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: e)
     let j = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
-    check(j?.state == .failed && j?.last.contains("permission denied") == true && j?.last.contains("chown") == false, "no chown offered for \(err): \(String(describing: j))")
+    check(j?.state == .failed && j?.last.contains(code == "23" ? "permission denied" : "Input/output error") == true && j?.last.contains("chown") == false,
+          "no chown offered for \(err) (\(code), \(owner)): \(String(describing: j))")
     _ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
 }
 var bkVanished = bkEnv

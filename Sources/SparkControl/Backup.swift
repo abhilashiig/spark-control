@@ -245,13 +245,14 @@ enum Backup {
       [ $r = 0 ] || [ $r = 24 ] && return 0
       echo
       u=$(grep -c 'Permission denied' "$D/$K.err")
-      if [ "$u" -gt 0 ]; then
+      if [ $r = 23 ] && [ "$u" -gt 0 ]; then
         f=$(sed -n 's/^[^"]*"\([^"]*\)".*Permission denied.*/\1/p' "$D/$K.err" | head -1)
         o=$(stat -c %U "$f" 2>/dev/null || stat -c %U "${f%/*}" 2>/dev/null)
         case "$f" in "$s"/?*) top=$s;; "$t"/?*) top=$t;; *) top=;; esac
         rel=${f#"$top/"}; [ -z "$top" ] || top="$top/${rel%%/*}"
-        # Only inside the home folder: a chown -R pasted for /etc or / would break the Spark.
-        case "$top" in "$HOME"/?*) fix=" Fix with: sudo chown -R $(id -un): '$top'";; *) fix=;; esac
+        # Only for root's files inside the home folder (what a container leaves behind): a chown -R pasted for /etc,
+        # /, or a database container's own data folder would break them.
+        fix=; case "$top" in "$HOME"/?*) [ "$o" = root ] && fix=" Fix with: sudo chown -R $(id -un): $(printf %q "$top")";; esac
         echo "✗ $u file$([ "$u" = 1 ] || echo s) in $w couldn't be copied (permission denied): ${rel:-$f}${o:+, owned by $o}.$fix"
       else
         f=$(grep -v '^rsync error' "$D/$K.err" | tail -1)

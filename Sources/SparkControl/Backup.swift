@@ -17,6 +17,7 @@ enum Backup {
         var model: String
         var label: String
         var format: String
+        var uuid = ""
         var size: Int64
         /// Only while mounted.
         var free: Int64?
@@ -92,7 +93,7 @@ enum Backup {
     /// Drives and transfers only: cheap enough to poll for a drive being plugged in.
     static let quickScript = prelude + #"""
     echo "HOST|$HOST|$(command -v rsync >/dev/null && echo 1)"
-    echo "LSBLK|$(lsblk -J -b -p -o NAME,TYPE,TRAN,FSTYPE,LABEL,SIZE,FSAVAIL,MOUNTPOINT,MODEL 2>/dev/null | tr -d '\n')"
+    echo "LSBLK|$(lsblk -J -b -p -o NAME,TYPE,TRAN,FSTYPE,LABEL,UUID,SIZE,FSAVAIL,MOUNTPOINT,MODEL 2>/dev/null | tr -d '\n')"
     for f in "$D"/backup-*.step "$D"/restore-*.step; do [ -f "$f" ] && k=${f##*/} && echo "STEP|${k%.step}|$(cat "$f")"; done
     """# + "\n" + Jobs.lines("backup") + "\n" + Jobs.lines("restore")
 
@@ -154,7 +155,7 @@ enum Backup {
                 guard !str(p["fstype"]).isEmpty else { return nil }
                 let mount = str(p["mountpoint"])
                 return Drive(device: str(p["name"]), model: str(disk["model"]), label: str(p["label"]), format: str(p["fstype"]),
-                             size: num(p["size"]) ?? 0, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
+                             uuid: str(p["uuid"]), size: num(p["size"]) ?? 0, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
             }
         }
     }
@@ -192,12 +193,15 @@ enum Backup {
 
     /// Erases the drive as ext4 (keeping its name when it fits ext4's 16 bytes), then mounts it and makes this Spark's
     /// folder, like `prepareScripts`. Root only. Refuses anything that isn't on a USB disk, whatever the app asked for.
-    /// No reserved blocks: the drive holds only backups, so root needs no spare room on it.
+    /// No reserved blocks: the drive holds only backups, so root needs no spare room on it. Linux reuses device names,
+    /// so it also refuses unless the device still has the UUID and size of the drive that was confirmed.
     static func formatScript(_ d: Drive) -> String {
         let label = !d.label.isEmpty && d.label.utf8.count <= 16 ? d.label : "SparkBackup"
         return """
         set -e; DEV=\(SSH.quote(d.device))
         lsblk -sno TRAN "$DEV" | grep -qw usb || { echo "$DEV isn't a USB drive. Refusing to format it."; exit 1; }
+        [ "$(lsblk -dno UUID "$DEV")" = \(SSH.quote(d.uuid)) ] && [ "$(lsblk -bdno SIZE "$DEV" | tr -d ' ')" = \(d.size) ] \
+          || { echo "$DEV is no longer the drive you chose. Nothing was erased."; exit 1; }
         sync
         lsblk -rno MOUNTPOINT "$DEV" | grep -q . && umount "$DEV"
         mkfs.ext4 -F -q -m 0 -L \(SSH.quote(label)) "$DEV"

@@ -270,6 +270,7 @@ enum Backup {
     /// itself (say ~ or /media) leaves those out, so the cache isn't copied twice and the drive never copies itself.
     static func backupScript(_ d: Drive, sources: [String]) -> String {
         Jobs.launch(backupKey(d), prelude + copy + """
+        rm -f "$D/$K.step" "$D/$K.err"
         trap '[ -f "$D/$K.ok" ] && rm -f "$D/$K.step" "$D/$K.err"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
         M=\(SSH.quote(d.mount ?? "/nonexistent")); R="$M/\(root)/$HOST"; MF="$R/.spark-control"
@@ -278,6 +279,7 @@ enum Backup {
         i=0
         for s in "$@"; do
           i=$((i + 1)); p=$(src "$s")
+          echo "$i/$#|${p##*/}" > "$D/$K.step"
           [ -d "$p" ] || { echo "✗ $p isn't on the Spark."; exit 1; }
           p=$(cd "$p" && pwd -P)
           n=$(awk -F'\\t' -v s="$s" '$2 == s {print $1; exit}' "$MF")
@@ -303,6 +305,7 @@ enum Backup {
     /// Files only on the Spark are kept whatever the choice.
     static func restoreScript(_ s: Saved, merge: Merge) -> String {
         Jobs.launch(restoreKey(s), prelude + copy + """
+        rm -f "$D/$K.step" "$D/$K.err"
         trap '[ -f "$D/$K.ok" ] && rm -f "$D/$K.step" "$D/$K.err"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
         S=\(SSH.quote("\(s.mount)/\(root)/\(s.host)/\(s.name)")); T=$(src \(SSH.quote(s.source)))

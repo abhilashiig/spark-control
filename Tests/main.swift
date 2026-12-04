@@ -1077,6 +1077,10 @@ for (err, code, owner) in [("rsync: [sender] change_dir \"/etc/x\" failed: Permi
           "no chown offered for \(err) (\(code), \(owner)): \(String(describing: j))")
     _ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
 }
+// A folder that's gone fails the backup under its own name, not the one copied before it.
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj", "~/gone"]) + "\nwait", env: bkEnv)
+check(bash(Backup.quickScript, env: bkEnv).1.contains("STEP|backup-sda1|2/2|gone"), "the failed row names the missing folder")
+_ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
 var bkVanished = bkEnv
 bkVanished["BK_RC"] = "24"
 _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkVanished)

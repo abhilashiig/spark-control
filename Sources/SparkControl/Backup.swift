@@ -96,11 +96,15 @@ enum Backup {
     for f in "$D"/backup-*.step "$D"/restore-*.step; do [ -f "$f" ] && k=${f##*/} && echo "STEP|${k%.step}|$(cat "$f")"; done
     """# + "\n" + Jobs.lines("backup") + "\n" + Jobs.lines("restore")
 
-    /// Adds each folder's size and every backup on any mounted drive (lsblk -r escapes spaces as \x20).
+    /// Adds each folder's size and every backup on any mounted drive (lsblk -r escapes spaces as \x20). A folder is
+    /// measured as the backup copies it: without other mounted disks (the drive) or the cache inside it.
     static let statusScript = quickScript + "\n" + #"""
+    Hr=$(cd "$H" 2>/dev/null && pwd -P)
     { echo hf; [ -f "$F" ] && cat "$F"; } | while IFS= read -r s; do
-      [ -n "$s" ] || continue; p=$(src "$s")
-      echo "FOLDER|$([ -d "$p" ] && du -sb "$p" 2>/dev/null | cut -f1)|$s"
+      [ -n "$s" ] || continue; p=$(cd "$(src "$s")" 2>/dev/null && pwd -P) || { echo "FOLDER||$s"; continue; }
+      b=$(du -sbx "$p" 2>/dev/null | cut -f1)
+      case "$Hr/" in "$p/"?*) [ "$(stat -c %d "$Hr")" = "$(stat -c %d "$p")" ] && b=$(( b - $(du -sbx "$Hr" | cut -f1) ));; esac
+      echo "FOLDER|$b|$s"
     done
     lsblk -rno MOUNTPOINT | while IFS= read -r m; do
       [ -n "$m" ] || continue; m=$(printf '%b' "$m")

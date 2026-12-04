@@ -549,11 +549,11 @@ check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041
 let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
 check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
-      && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.5,
+      && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.62,
       "RadixArk Qwen4 NVFP4 runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
 let vq4nOld = vq4nStart.replacingOccurrences(of: "--kv-cache-dtype fp8 --attention", with: "--kv-cache-dtype nvfp4 --attention")
-    .replacingOccurrences(of: "--gpu-memory-utilization 0.50", with: "--gpu-memory-utilization 0.38"), vq4nSynced = VLLM.synced(vq4nOld, model: vq4n.id)
-check(vq4nOld.contains("nvfp4 --attention") && vq4nSynced.contains("--kv-cache-dtype fp8 --attention") && VLLM.memoryFraction(of: vq4nSynced) == 0.5
+    .replacingOccurrences(of: "--gpu-memory-utilization 0.62", with: "--gpu-memory-utilization 0.38"), vq4nSynced = VLLM.synced(vq4nOld, model: vq4n.id)
+check(vq4nOld.contains("nvfp4 --attention") && vq4nSynced.contains("--kv-cache-dtype fp8 --attention") && VLLM.memoryFraction(of: vq4nSynced) == 0.62
       && VLLM.synced(vq4nStart, model: vq4n.id) == vq4nStart,
       "saved Qwen4 commands move off the NVFP4 KV cache (no CAKE kernels on GB10) to FP8 at the entry's memory")
 var viRecipe = Recipe(name: "Inkling 2 Mini", startCommand: viStart, stopCommand: "", upstreamModel: "inkling-2-mini")

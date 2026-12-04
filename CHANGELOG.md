@@ -9,7 +9,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - Backup: a new page for backing up the Spark's Hugging Face cache and folders you choose to an SSD plugged into the Spark's USB-C port (ext4, btrfs, xfs or f2fs). Backups go to `SparkBackups/<hostname>` on the drive, copy only what changed and never delete anything there. Mount and eject the drive from the page, format a drive as ext4 (after confirming the erase), and restore any backup with a choice of keeping newer files, adding missing files only, or replacing with the backup.
 
 ### Fixed
-- vLLM: Qwen4 35B-A3B and Qwen4 35B-A3B NVFP4 failed to start on the Spark ("QSA NVFP4 on SM12x requires cake_qsa_nvfp4 kernel sources"). They now use an FP8 KV cache with more memory (80 GB and 65 GB), and already-added models are updated automatically.
+- vLLM: Qwen4 35B-A3B and Qwen4 35B-A3B NVFP4 failed to start on the Spark ("QSA NVFP4 on SM12x requires cake_qsa_nvfp4 kernel sources", then too little memory for the KV cache). They now use an FP8 KV cache and memory measured on a GB10 (98 GB and 81 GB at 262k), raised automatically for longer contexts; already-added models are updated.
 
 ## [1.16.4] - 2026-12-04
 

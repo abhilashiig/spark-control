@@ -261,22 +261,24 @@ enum Transform {
     }
 
     /// Server-reported timing breakdown from an inference engine's response payload
-    /// (vLLM `metrics`, Ollama/llama.cpp `timings`, SGLang `meta_info`, or Ollama native ns fields).
+    /// (vLLM `metrics`, TensorFold `tensorfold`, Ollama/llama.cpp `timings`, SGLang `meta_info`, or Ollama native ns fields).
     struct EngineMetrics: Equatable {
-        /// Engine-measured TTFT (vLLM/SGLang) or pure prompt eval time (Ollama/llama.cpp), in seconds.
+        /// Engine-measured TTFT (vLLM/TensorFold/SGLang) or pure prompt eval time (Ollama/llama.cpp), in seconds.
         var ttft: Double?
+        /// Engine-measured pure prefill duration when reported separately from TTFT (e.g. TensorFold `prefill_seconds`).
+        var prefillTime: Double?
         /// Engine-measured pure decode duration, in seconds.
         var decodeTime: Double?
         /// Engine-measured scheduler queue wait, in seconds (vLLM `queue_time_ms`, SGLang `queue_time`).
         var queueTime: Double?
         /// Engine-computed prefill speed (tok/s) when directly reported (e.g. Ollama/llama.cpp `prompt_per_second`).
         var prefillTPS: Double?
-        /// Engine-computed decode speed (tok/s) when directly reported (e.g. Ollama/llama.cpp `predicted_per_second`, vLLM `mean_itl_ms` fallback).
+        /// Engine-computed decode speed (tok/s) when directly reported (e.g. TensorFold `tokens_per_second`, Ollama/llama.cpp `predicted_per_second`, vLLM `mean_itl_ms` fallback).
         var decodeTPS: Double?
         /// Cached prompt tokens from timings (e.g. llama.cpp `cache_n`, SGLang `cached_tokens`) when `usage` omitted them.
         var cachedTokens: Int?
 
-        var hasTimings: Bool { ttft != nil || decodeTime != nil || prefillTPS != nil || decodeTPS != nil }
+        var hasTimings: Bool { ttft != nil || prefillTime != nil || decodeTime != nil || prefillTPS != nil || decodeTPS != nil }
     }
 
     static func usage(_ obj: [String: Any]) -> Usage? {
@@ -306,6 +308,7 @@ enum Transform {
     static func mergeMetrics(_ a: EngineMetrics?, _ b: EngineMetrics) -> EngineMetrics {
         guard let a else { return b }
         return EngineMetrics(ttft: b.ttft ?? a.ttft,
+                             prefillTime: b.prefillTime ?? a.prefillTime,
                              decodeTime: b.decodeTime ?? a.decodeTime,
                              queueTime: b.queueTime ?? a.queueTime,
                              prefillTPS: b.prefillTPS ?? a.prefillTPS,
@@ -321,6 +324,7 @@ enum Transform {
 
     /// Reads engine-native timing metrics from a response object when present:
     /// - vLLM (`--enable-per-request-metrics`): `metrics.{time_to_first_token_ms, generation_time_ms, queue_time_ms, mean_itl_ms}`
+    /// - TensorFold: `tensorfold.{time_to_first_token, prefill_seconds, seconds, tokens_per_second}`
     /// - Ollama / llama.cpp: `timings.{prompt_n, prompt_ms, prompt_per_second, predicted_n, predicted_ms, predicted_per_second, cache_n}`
     /// - SGLang: `meta_info.{queue_time, prefill_latency, e2e_latency, cached_tokens}`
     /// - Ollama native nanosecond fields: `prompt_eval_duration`, `eval_duration`
@@ -335,11 +339,25 @@ enum Transform {
             // Do not read vLLM's `tokens_per_second`: it is end-to-end (includes prefill), not decode speed.
             // Use `mean_itl_ms` only as a decode-speed fallback when `generation_time_ms` is absent.
             let itlTPS = gen == nil ? num(m["mean_itl_ms"]).flatMap { $0 > 0 ? 1000 / $0 : nil } : nil
-            let out = EngineMetrics(ttft: ttft, decodeTime: gen, queueTime: queue, prefillTPS: nil, decodeTPS: itlTPS, cachedTokens: nil)
+            let out = EngineMetrics(ttft: ttft, prefillTime: nil, decodeTime: gen, queueTime: queue,
+                                    prefillTPS: nil, decodeTPS: itlTPS, cachedTokens: nil)
             if out.hasTimings || out.queueTime != nil { return out }
         }
 
-        // 2. Ollama / llama.cpp OpenAI-compatible `timings`
+        // 2. TensorFold native `tensorfold` runtime block
+        let tfObj = (obj["tensorfold"] as? [String: Any])
+            ?? ((obj["response"] as? [String: Any])?["tensorfold"] as? [String: Any])
+        if let tf = tfObj {
+            let prefill = num(tf["prefill_seconds"]).flatMap { $0 > 0 ? $0 : nil }
+            let ttft = (num(tf["time_to_first_token"]).flatMap { $0 > 0 ? $0 : nil }) ?? prefill
+            let decode = num(tf["seconds"]).flatMap { $0 > 0 ? $0 : nil }
+            let decodeTPS = num(tf["tokens_per_second"]).flatMap { $0 > 0 ? $0 : nil }
+            let out = EngineMetrics(ttft: ttft, prefillTime: prefill, decodeTime: decode, queueTime: nil,
+                                    prefillTPS: nil, decodeTPS: decodeTPS, cachedTokens: nil)
+            if out.hasTimings { return out }
+        }
+
+        // 3. Ollama / llama.cpp OpenAI-compatible `timings`
         if let t = obj["timings"] as? [String: Any] {
             let pMS = num(t["prompt_ms"]).flatMap { $0 > 0 ? $0 : nil }
             let pN = num(t["prompt_n"]).flatMap { $0 > 0 ? $0 : nil }
@@ -350,12 +368,13 @@ enum Transform {
             let dTPS = num(t["predicted_per_second"]).flatMap { $0 > 0 ? $0 : nil }
                 ?? dN.flatMap { n in dMS.map { n / ($0 / 1000) } }
             let cacheN = (t["cache_n"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let out = EngineMetrics(ttft: pMS.map { $0 / 1000 }, decodeTime: dMS.map { $0 / 1000 },
-                                    queueTime: nil, prefillTPS: pTPS, decodeTPS: dTPS, cachedTokens: cacheN)
+            let out = EngineMetrics(ttft: pMS.map { $0 / 1000 }, prefillTime: pMS.map { $0 / 1000 },
+                                    decodeTime: dMS.map { $0 / 1000 }, queueTime: nil,
+                                    prefillTPS: pTPS, decodeTPS: dTPS, cachedTokens: cacheN)
             if out.hasTimings { return out }
         }
 
-        // 3. SGLang `meta_info` (top-level or inside choices[0])
+        // 4. SGLang `meta_info` (top-level or inside choices[0])
         let meta = (obj["meta_info"] as? [String: Any])
             ?? ((obj["choices"] as? [[String: Any]])?.first?["meta_info"] as? [String: Any])
         if let mi = meta {
@@ -366,18 +385,18 @@ enum Transform {
                 { let d = e2e - (queue ?? 0) - prefill; return d > 0 ? d : nil }()
             } else { nil }
             let cached = (mi["cached_tokens"] as? Int).flatMap { $0 > 0 ? $0 : nil }
-            let out = EngineMetrics(ttft: prefill, decodeTime: decode, queueTime: queue,
+            let out = EngineMetrics(ttft: prefill, prefillTime: prefill, decodeTime: decode, queueTime: queue,
                                     prefillTPS: nil, decodeTPS: nil, cachedTokens: cached)
             if out.hasTimings || out.queueTime != nil { return out }
         }
 
-        // 4. Ollama native nanosecond fields (e.g. `/api/chat` or adapters forwarding them)
+        // 5. Ollama native nanosecond fields (e.g. `/api/chat` or adapters forwarding them)
         let pDur = num(obj["prompt_eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
         let eDur = num(obj["eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
         if pDur != nil || eDur != nil {
             let pN = num(obj["prompt_eval_count"]).flatMap { $0 > 0 ? $0 : nil }
             let eN = num(obj["eval_count"]).flatMap { $0 > 0 ? $0 : nil }
-            return EngineMetrics(ttft: pDur, decodeTime: eDur, queueTime: nil,
+            return EngineMetrics(ttft: pDur, prefillTime: pDur, decodeTime: eDur, queueTime: nil,
                                  prefillTPS: pN.flatMap { n in pDur.map { n / $0 } },
                                  decodeTPS: eN.flatMap { n in eDur.map { n / $0 } },
                                  cachedTokens: nil)
@@ -418,8 +437,8 @@ enum Transform {
 
     private static let dataPrefix = Data("data:".utf8)
     private static let metadataKeys = [
-        Data("\"usage\"".utf8), Data("\"metrics\"".utf8), Data("\"timings\"".utf8),
-        Data("\"meta_info\"".utf8), Data("\"eval_duration\"".utf8),
+        Data("\"usage\"".utf8), Data("\"metrics\"".utf8), Data("\"tensorfold\"".utf8),
+        Data("\"timings\"".utf8), Data("\"meta_info\"".utf8), Data("\"eval_duration\"".utf8),
     ]
 
     /// One SSE line (including its newline). Fast-skips normal token lines without JSON parsing;

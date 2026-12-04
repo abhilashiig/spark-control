@@ -175,9 +175,8 @@ struct Recipe: Codable, Identifiable, Hashable {
     }
 
     struct MetricsSourceInfo: Equatable {
-        enum Source: Equatable { case engine, app }
+        enum Source: Equatable { case engine, app, pending }
         var source: Source
-        var verified: Bool
         var badge: String
         var label: String
         var detail: String
@@ -185,38 +184,28 @@ struct Recipe: Codable, Identifiable, Hashable {
 
     /// Whether prefill/decode speeds for this model come from the inference engine or Spark Control's gateway.
     func metricsSource(engine: String) -> MetricsSourceInfo {
-        if let observed = engineMetrics {
-            if observed {
-                return MetricsSourceInfo(
-                    source: .engine, verified: true,
-                    badge: "Engine metrics", label: "Inference engine",
-                    detail: "Prefill, decode, and TTFT are fetched directly from \(engine)’s per-request metrics."
-                )
-            }
+        guard let observed = engineMetrics else {
+            let target = engine == "Custom" ? "this server" : engine
             return MetricsSourceInfo(
-                source: .app, verified: true,
-                badge: "App-measured", label: "Spark Control",
-                detail: "\(engine) didn’t return per-request timings; Spark Control calculates speeds from streaming chunks at the gateway."
+                source: .pending,
+                badge: "Metrics pending",
+                label: "On first request",
+                detail: "Not checked yet. Spark Control will detect on the first request whether \(target) returns native timings or needs app-measured speeds."
             )
         }
-        let cmd = startCommand.lowercased()
-        let expectsEngine = (engine == "vLLM" && cmd.contains("--enable-per-request-metrics") && !cmd.contains("--disable-per-request-metrics"))
-            || engine == "Ollama"
-            || cmd.contains("llama-server")
-        if expectsEngine {
+        if observed {
             return MetricsSourceInfo(
-                source: .engine, verified: false,
-                badge: "Engine metrics", label: "Inference engine",
-                detail: "\(engine) is configured to return per-request timings directly; confirmed on the first request."
+                source: .engine,
+                badge: "Engine metrics",
+                label: "Inference engine",
+                detail: "Prefill, decode, and TTFT are fetched directly from \(engine)’s per-request metrics."
             )
         }
-        let detail = engine == "TensorFold"
-            ? "TensorFold doesn’t include per-request timings in HTTP responses; Spark Control calculates speeds from streaming chunks at the gateway."
-            : "Spark Control calculates speeds from streaming chunks unless \(engine == "Custom" ? "the server" : engine) returns native timings (checked on the first request)."
         return MetricsSourceInfo(
-            source: .app, verified: false,
-            badge: "App-measured", label: "Spark Control",
-            detail: detail
+            source: .app,
+            badge: "App-measured",
+            label: "Spark Control",
+            detail: "\(engine) didn’t return per-request timings; Spark Control calculates speeds from streaming chunks at the gateway."
         )
     }
 }
@@ -938,7 +927,7 @@ enum Speed {
         if let e = engine, e.hasTimings {
             let ttft = e.ttft ?? gwTTFT
             let decodeTime = e.decodeTime ?? (e.decodeTPS == nil ? gwDecode : nil)
-            let prefillTPS = e.prefillTPS ?? prefill(prompt: prompt, cached: cached, ttft: ttft)
+            let prefillTPS = e.prefillTPS ?? prefill(prompt: prompt, cached: cached, ttft: e.prefillTime ?? ttft)
             let decodeTPS = e.decodeTPS ?? decode(completion: completion, decodeTime: decodeTime)
             return Resolved(ttft: ttft, decodeTime: decodeTime, queueTime: e.queueTime,
                             prefillTPS: prefillTPS, decodeTPS: decodeTPS, source: .engine)

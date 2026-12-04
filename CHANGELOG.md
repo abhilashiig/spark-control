@@ -5,6 +5,12 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- TensorFold: parses TensorFold's native `tensorfold` response block (`time_to_first_token`, `prefill_seconds`, `seconds`, `tokens_per_second`) whenever returned, using engine-reported prefill and decode speeds directly.
+
+### Fixed
+- Models: models that haven't served a request yet now show **Metrics pending** / **On first request** instead of guessing **App-measured** or **Engine metrics** before observing a response.
+
 ## [1.16.2] - 2026-12-04
 
 ### Added

@@ -233,6 +233,13 @@ check(sgU?.cached == 100 && sgRes.source == .engine && sgRes.queueTime == 0.05 &
       && abs((sgRes.decodeTime ?? 0) - 0.4) < 1e-9 && abs((sgRes.decodeTPS ?? 0) - 50) < 1e-6 && abs((sgRes.prefillTPS ?? 0) - 1000) < 1e-6,
       "SGLang meta_info timings subtract queue and prefill from e2e")
 
+let tfJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1200,"completion_tokens":100,"prompt_tokens_details":{"cached_tokens":200}},"tensorfold":{"time_to_first_token":0.5,"prefill_seconds":0.4,"seconds":2.0,"tokens_per_second":50.0}}"#.utf8)
+let (_, tfU, tfM) = Transform.processResponse(tfJSON, recipe: recipe, inject: false)
+let tfRes = Speed.resolve(usage: tfU, engine: tfM, gatewayTTFT: nil, gatewayDecodeTime: nil, tokenChunks: 0)
+check(tfRes.source == .engine && tfRes.ttft == 0.5 && tfRes.decodeTime == 2.0
+      && abs((tfRes.prefillTPS ?? 0) - 2500) < 1e-6 && tfRes.decodeTPS == 50.0,
+      "TensorFold runtime block uses prefill_seconds for prefill speed, time_to_first_token for TTFT, and tokens_per_second for decode")
+
 // Gateway fallback rejects sub-20ms coalesced bursts and <3 chunks
 let burstRes = Speed.resolve(usage: (100, 5, 0, 0), engine: nil, gatewayTTFT: 0.2, gatewayDecodeTime: 0.002, tokenChunks: 4)
 check(burstRes.source == .gateway && burstRes.ttft == 0.2 && burstRes.decodeTime == nil && burstRes.decodeTPS == nil,
@@ -241,22 +248,16 @@ let toolBurst = Speed.resolve(usage: (100, 40, 0, 0), engine: nil, gatewayTTFT: 
 check(toolBurst.source == nil && toolBurst.ttft == nil && toolBurst.decodeTime == nil,
       "1-2 chunk buffered bursts are suppressed on gateway fallback")
 
-// Model page metrics-source indicator (observed overrides expected)
-var mVllm = Recipe(name: "V", startCommand: "vllm serve m --enable-per-request-metrics", stopCommand: "")
-check(mVllm.metricsSource(engine: "vLLM").source == .engine && !mVllm.metricsSource(engine: "vLLM").verified,
-      "vLLM with flag expects engine metrics before first request")
-mVllm.engineMetrics = false
-check(mVllm.metricsSource(engine: "vLLM").source == .app && mVllm.metricsSource(engine: "vLLM").verified,
-      "observed absence overrides expectation")
-var mTf = Recipe(name: "TF", startCommand: "tensorfold-native serve m", stopCommand: "")
-check(mTf.metricsSource(engine: "TensorFold").source == .app && !mTf.metricsSource(engine: "TensorFold").verified,
-      "TensorFold defaults to app-measured")
-mTf.engineMetrics = true
-check(mTf.metricsSource(engine: "TensorFold").source == .engine && mTf.metricsSource(engine: "TensorFold").verified,
-      "observed engine metrics upgrades badge to Engine")
-let mOllama = Recipe(name: "O", startCommand: "ollama run m", stopCommand: "")
-check(mOllama.metricsSource(engine: "Ollama").source == .engine && !mOllama.metricsSource(engine: "Ollama").verified,
-      "Ollama expects engine timings")
+// Model page metrics-source indicator: pending until observed on the first request
+var mModel = Recipe(name: "V", startCommand: "vllm serve m --enable-per-request-metrics", stopCommand: "")
+check(mModel.metricsSource(engine: "vLLM").source == .pending && mModel.metricsSource(engine: "Custom").source == .pending,
+      "unobserved models show pending until first request")
+mModel.engineMetrics = false
+check(mModel.metricsSource(engine: "vLLM").source == .app && mModel.metricsSource(engine: "vLLM").label == "Spark Control",
+      "observed absence reports app-measured")
+mModel.engineMetrics = true
+check(mModel.metricsSource(engine: "Custom").source == .engine && mModel.metricsSource(engine: "Custom").label == "Inference engine",
+      "observed engine metrics reports inference engine")
 
 // Speeds
 check(Speed.decode(completion: 101, decodeTime: 2) == 50, "decode = (101-1)/2s")

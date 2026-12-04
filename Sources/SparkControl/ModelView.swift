@@ -147,11 +147,23 @@ struct ModelView: View {
     }
 
     private func metricsSourceBadge(_ info: Recipe.MetricsSourceInfo) -> some View {
-        let isEngine = info.source == .engine
-        let fg = isEngine ? Color.running : Color(light: 0x52525B, dark: 0xC4C4CC)
-        let bg = isEngine ? Color.running.opacity(0.12) : Color(light: 0xF4F4F5, dark: 0x1C1C21)
+        let fg: Color = switch info.source {
+        case .engine: Color.running
+        case .app: Color(light: 0x52525B, dark: 0xC4C4CC)
+        case .pending: Color.text3
+        }
+        let bg: Color = switch info.source {
+        case .engine: Color.running.opacity(0.12)
+        case .app: Color(light: 0xF4F4F5, dark: 0x1C1C21)
+        case .pending: Color.clear
+        }
+        let icon = switch info.source {
+        case .engine: "gauge.with.dots.needle.67percent"
+        case .app: "timer"
+        case .pending: "clock"
+        }
         return HStack(spacing: 5) {
-            Image(systemName: isEngine ? "gauge.with.dots.needle.67percent" : "timer")
+            Image(systemName: icon)
                 .font(.system(size: 10.5, weight: .semibold))
             Text(info.badge)
         }
@@ -159,6 +171,12 @@ struct ModelView: View {
         .foregroundStyle(fg)
         .padding(.horizontal, 8).padding(.vertical, 3)
         .background(bg, in: RoundedRectangle(cornerRadius: .corner(6), style: .continuous))
+        .overlay {
+            if info.source == .pending {
+                RoundedRectangle(cornerRadius: .corner(6), style: .continuous)
+                    .strokeBorder(Color(light: 0xD4D4D8, dark: 0x2E2E34), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
+        }
         .help(info.detail)
     }
 
@@ -428,12 +446,19 @@ struct ModelView: View {
                 HStack(spacing: 8) {
                     Text("Speed metrics").font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 0)
+                    let pillFG: Color = metrics.source == .engine ? Color.running : metrics.source == .app ? Color.text2 : Color.text3
+                    let pillBG: Color = metrics.source == .engine ? Color.running.opacity(0.12) : metrics.source == .app ? Color.text3.opacity(0.12) : Color.clear
                     Text(metrics.label)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(metrics.source == .engine ? Color.running : Color.text2)
+                        .foregroundStyle(pillFG)
                         .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background((metrics.source == .engine ? Color.running : Color.text3).opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: .corner(5), style: .continuous))
+                        .background(pillBG, in: RoundedRectangle(cornerRadius: .corner(5), style: .continuous))
+                        .overlay {
+                            if metrics.source == .pending {
+                                RoundedRectangle(cornerRadius: .corner(5), style: .continuous)
+                                    .strokeBorder(Color(light: 0xD4D4D8, dark: 0x2E2E34), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            }
+                        }
                 }
                 Text(metrics.detail)
                     .font(.system(size: 13)).foregroundStyle(Color.text3).lineSpacing(3).fixedSize(horizontal: false, vertical: true)

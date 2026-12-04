@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.17.1] - 2026-12-04
+
 ### Added
 - vLLM: Qwen4 35B-A3B Fast, the official FP8 model tuned for the Spark: about 25% faster replies (45 vs 36 tok/s on a GB10) and long prompts read a third faster, with the same output. It uses the same weights as Qwen4 35B-A3B, so there's nothing new to download if you have that one.
 

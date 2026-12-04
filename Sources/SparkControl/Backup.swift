@@ -146,7 +146,9 @@ enum Backup {
     }
 
     /// File systems on USB disks, from `lsblk -J -b`: a disk's partitions, or the disk itself when it has no table.
-    /// One without a file system (a blank disk or partition) is listed too, so it can be formatted.
+    /// One without a file system (a blank disk or partition) is listed too, so it can be formatted, but only from 1 GB
+    /// up: smaller ones are helper partitions (Windows' 16 MB reserved one, an MBR extended container), and size 0 is
+    /// an empty card-reader slot.
     /// Older lsblk writes numbers as strings.
     static func drives(_ json: String) -> [Drive] {
         guard let top = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
@@ -154,10 +156,12 @@ enum Backup {
         func str(_ v: Any?) -> String { (v as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
         func num(_ v: Any?) -> Int64? { (v as? NSNumber)?.int64Value ?? (v as? String).flatMap { Int64($0) } }
         return disks.filter { str($0["tran"]) == "usb" }.flatMap { disk in
-            ((disk["children"] as? [[String: Any]]) ?? [disk]).map { p in
+            ((disk["children"] as? [[String: Any]]) ?? [disk]).compactMap { p -> Drive? in
+                let size = num(p["size"]) ?? 0
+                guard size > 0, !str(p["fstype"]).isEmpty || size >= 1_000_000_000 else { return nil }
                 let mount = str(p["mountpoint"])
                 return Drive(device: str(p["name"]), model: str(disk["model"]), label: str(p["label"]), format: str(p["fstype"]),
-                             uuid: str(p["uuid"]), serial: str(disk["serial"]), size: num(p["size"]) ?? 0, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
+                             uuid: str(p["uuid"]), serial: str(disk["serial"]), size: size, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
             }
         }
     }

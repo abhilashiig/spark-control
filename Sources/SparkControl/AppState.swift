@@ -98,6 +98,8 @@ final class AppState {
     /// What `ollamaResults` were searched for; empty for the most popular models.
     var ollamaQuery = ""
     var ollamaSearching = false
+    /// USB drives on the Spark, the folders to back up and the backups on the drives, once read.
+    var backup: Backup.Status? { didSet { notifyBackup(from: oldValue) } }
     var comfyBusy = false
     /// Spark readings, oldest first: every 2 s while the Spark page is open, every 15 s otherwise.
     var spark: [SparkMonitor.Sample] = []
@@ -1126,6 +1128,14 @@ final class AppState {
     private func notifyJobs(from old: [Job]?, to new: [Job]?) {
         for j in new ?? [] where j.state != .running && old?.first(where: { $0.id == j.id })?.state == .running {
             Notify.post(j.state == .done ? "Downloaded \(j.id)" : "Downloading \(j.id) failed", j.state == .done ? "" : j.last)
+        }
+    }
+
+    private func notifyBackup(from old: Backup.Status?) {
+        for (kind, jobs, before) in [("Backup", backup?.backups, old?.backups), ("Restore", backup?.restores, old?.restores)] {
+            for j in jobs ?? [] where j.state != .running && before?.first(where: { $0.id == j.id })?.state == .running {
+                Notify.post(j.state == .done ? "\(kind) finished" : "\(kind) failed", j.state == .done ? "" : j.last)
+            }
         }
     }
 

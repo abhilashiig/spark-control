@@ -1,0 +1,391 @@
+import SwiftUI
+
+// MARK: Actions
+
+extension AppState {
+    /// `quick` reads only drives and transfers, keeping the folder sizes and backups from the last full read.
+    func backupRefresh(quick: Bool = false) async {
+        guard let res = await tfRun(quick ? Backup.quickScript : Backup.statusScript, timeout: quick ? 30 : 600),
+              res.output.contains("HOST|") else { return }
+        var new = Backup.parse(res.output)
+        if quick, let old = backup { (new.folders, new.saved) = (old.folders, old.saved) }
+        backup = new
+    }
+
+    static let backupNeedsPassword = "This needs your Spark password for sudo."
+
+    /// Runs `user`; if that fails, `root` under sudo: `sudo -n` without a password, `sudo -S` with one over stdin.
+    /// Returns an error, or nil.
+    func backupPrivileged(_ s: (user: String, root: String), password: String?) async -> String? {
+        if password == nil, let r = await tfRun(s.user, timeout: 60), r.code == 0 { return nil }
+        let sudo = password == nil ? "sudo -n" : "sudo -S -p ''"
+        guard let r = await tfRun("\(sudo) bash -c \(SSH.quote(s.root)) _ \"$(id -u)\" \"$(id -g)\" \"$(hostname -s)\"",
+                                  timeout: 120, input: password) else { return "The Spark is unreachable." }
+        if r.code == 0 { return nil }
+        let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if out.contains("password") { return password == nil ? Self.backupNeedsPassword : "Wrong password." }
+        return out.split(separator: "\n").last.map(String.init) ?? "Failed."
+    }
+
+    func backupMount(_ d: Backup.Drive, password: String? = nil) async -> String? {
+        let e = await backupPrivileged(Backup.prepareScripts(d.device), password: password)
+        if e == nil, d.mount == nil { event("Mounted \(d.name) on the Spark") }
+        await backupRefresh(quick: d.mount != nil)
+        return e
+    }
+
+    func backupEject(_ d: Backup.Drive, password: String? = nil) async -> String? {
+        let e = await backupPrivileged(Backup.ejectScripts(d.device), password: password)
+        if e == nil { event("Ejected \(d.name). It can be unplugged.") }
+        await backupRefresh()
+        return e
+    }
+
+    /// Makes sure the drive is mounted with this Spark's folder on it, then starts the backup.
+    func backupStart(_ d: Backup.Drive, sources: [String], password: String? = nil) async -> String? {
+        if let e = await backupMount(d, password: password) { return e }
+        guard let d = backup?.drives.first(where: { $0.id == d.id }), d.mount != nil else { return "The drive isn't mounted." }
+        let res = await tfRun(Backup.backupScript(d, sources: sources), timeout: 30)
+        guard res?.code == 0 else { return "Couldn't start the backup: \(res?.output ?? "Spark unreachable")" }
+        event("Backing up \(sources.map(Backup.display).joined(separator: ", ")) to \(d.name)")
+        await backupRefresh(quick: true)
+        return nil
+    }
+
+    func backupRestore(_ s: Backup.Saved, merge: Backup.Merge) async {
+        let res = await tfRun(Backup.restoreScript(s, merge: merge), timeout: 30)
+        event(res?.code == 0 ? "Restoring \(Backup.display(s.source)) from \(s.host)'s backup"
+                             : "Couldn't start restoring \(Backup.display(s.source)): \(res?.output ?? "Spark unreachable")")
+        await backupRefresh(quick: true)
+    }
+
+    func backupCancel(_ key: String) async {
+        _ = await tfRun(TensorFold.cancelScript(key), timeout: 30)
+        await backupRefresh()
+    }
+
+    func backupDismiss(_ key: String) async {
+        _ = await tfRun(Jobs.dismiss(key), timeout: 30)
+        await backupRefresh(quick: true)
+    }
+
+    /// Returns why the folder can't be added, or nil.
+    func backupAdd(_ path: String) async -> String? {
+        guard let res = await tfRun(Backup.addScript(path), timeout: 30) else { return "The Spark is unreachable." }
+        guard res.code == 0 else { return res.output.trimmingCharacters(in: .whitespacesAndNewlines) }
+        await backupRefresh()
+        return nil
+    }
+
+    func backupRemove(_ source: String) async {
+        _ = await tfRun(Backup.removeScript(source), timeout: 30)
+        await backupRefresh()
+    }
+}
+
+// MARK: Page
+
+struct BackupView: View {
+    @Environment(AppState.self) private var state
+    @State private var driveID: String?
+    @State private var working = false
+    @State private var ask: SudoAsk?
+    @State private var problem: String?
+    @State private var restoring: Backup.Saved?
+    @State private var adding = false
+
+    private struct SudoAsk: Identifiable {
+        let id = UUID()
+        var title: String
+        var button: String
+        var error: String
+        var run: (String) async -> String?
+    }
+
+    private var status: Backup.Status? { state.backup }
+    private var drives: [Backup.Drive] { status?.drives ?? [] }
+    private var ready: [Backup.Drive] { drives.filter { $0.linux && $0.mount != nil } }
+    private var drive: Backup.Drive? { ready.first { $0.id == driveID } ?? ready.first }
+    private var busy: Bool { working || status?.running == true || state.route == nil || status?.rsync == false }
+    private var folders: [Backup.Folder] { status?.folders ?? [] }
+
+    var body: some View {
+        Form {
+            Section("Drives") {
+                if status == nil {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if drives.isEmpty {
+                    Text("Connect a USB drive to the Spark.").foregroundStyle(.secondary)
+                }
+                ForEach(drives) { driveRow($0) }
+                if status?.rsync == false {
+                    Label("rsync isn't installed on the Spark. Install it with sudo apt install rsync.", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+            }
+
+            let jobs = transfers
+            if !jobs.isEmpty {
+                Section("Transfers") {
+                    ForEach(jobs, id: \.key) { jobRow($0.key, $0.title, $0.job) }
+                }
+            }
+
+            if status != nil {
+                Section {
+                    ForEach(folders) { folderRow($0) }
+                    Button("Add Folder…") { adding = true }
+                        .buttonStyle(.borderless)
+                        .disabled(state.route == nil)
+                } header: {
+                    Text(drive.map { "Back Up to \($0.name)" } ?? "Folders")
+                }
+            }
+
+            if let drive {
+                let saved = savedOn(drive)
+                Section("Backups on \(drive.name)") {
+                    if saved.isEmpty { Text("No backups yet.").foregroundStyle(.secondary) }
+                    ForEach(saved) { savedRow($0) }
+                }
+            }
+        }
+        .page()
+        .pageHeader("Backup") {
+            Button { Task { await state.backupRefresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .help("Refresh")
+                .disabled(state.route == nil)
+            Button("Back Up All") { backUp(folders.filter { $0.bytes != nil }.map(\.source)) }
+                .buttonStyle(.borderedProminent)
+                .disabled(drive == nil || busy || !folders.contains { $0.bytes != nil } || tooBig(folders))
+        }
+        .task {
+            await state.backupRefresh()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                let before = state.backup
+                await state.backupRefresh(quick: true)
+                // A drive plugged in, mounted or removed, or a transfer that ended: read sizes and backups again.
+                if before.map(mounts) != state.backup.map(mounts) || (before?.running == true && state.backup?.running == false) {
+                    await state.backupRefresh()
+                }
+            }
+        }
+        .sheet(item: $ask) { a in
+            SudoPasswordSheet(title: a.title, button: a.button, target: state.sshTarget ?? "", error: a.error, run: a.run)
+        }
+        .sheet(isPresented: $adding) { AddBackupFolderSheet() }
+        .alert(problem ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {}
+        .confirmationDialog("Restore \(restoring.map { Backup.display($0.source) } ?? "")?",
+                            isPresented: Binding { restoring != nil } set: { if !$0 { restoring = nil } },
+                            presenting: restoring) { s in
+            if s.exists {
+                ForEach(Backup.Merge.allCases, id: \.self) { m in
+                    Button(m.title) { Task { await state.backupRestore(s, merge: m) } }
+                }
+            } else {
+                Button("Restore") { Task { await state.backupRestore(s, merge: .keepNewer) } }
+            }
+        } message: { s in
+            let size = s.bytes.formatted(.byteCount(style: .file))
+            Text(s.exists ? "\(target(s)) is already on the Spark. Files only on the Spark are kept."
+                          : "Copies \(size) to \(target(s)).")
+        }
+    }
+
+    private func mounts(_ s: Backup.Status) -> [String] { s.drives.map { "\($0.device)|\($0.mount ?? "")" } }
+
+    private func target(_ s: Backup.Saved) -> String { s.source == Backup.hf ? "The Hugging Face cache" : s.source }
+
+    /// This Spark's backup of the folder on the chosen drive.
+    private func last(_ f: Backup.Folder) -> Backup.Saved? {
+        guard let drive else { return nil }
+        return status?.saved.first { $0.mount == drive.mount && $0.host == status?.host && $0.source == f.source }
+    }
+
+    /// More than the drive has free, counting what's already backed up there.
+    private func tooBig(_ fs: [Backup.Folder]) -> Bool {
+        fs.reduce(Int64(0)) { $0 + max(0, ($1.bytes ?? 0) - (last($1)?.bytes ?? 0)) } > (drive?.free ?? .max)
+    }
+
+    /// This Spark's backups first.
+    private func savedOn(_ d: Backup.Drive) -> [Backup.Saved] {
+        (status?.saved ?? []).filter { $0.mount == d.mount }
+            .sorted { ($0.host == status?.host ? "" : $0.host, Backup.display($0.source)) < ($1.host == status?.host ? "" : $1.host, Backup.display($1.source)) }
+    }
+
+    private var transfers: [(key: String, title: String, job: Job)] {
+        let b = (status?.backups ?? []).map { (Jobs.key("backup", $0.id), "Backing up", $0) }
+        let r = (status?.restores ?? []).map { (Jobs.key("restore", $0.id), "Restoring", $0) }
+        return (b + r).filter { $0.2.state != .done }.map { (key: $0.0, title: $0.1, job: $0.2) }
+    }
+
+    private func backUp(_ sources: [String]) {
+        guard let d = drive else { return }
+        run(title: "Back Up", button: "Back Up") { await state.backupStart(d, sources: sources, password: $0) }
+    }
+
+    /// Runs `action` without a password; if sudo needs one, asks for it and runs `action` again with it.
+    private func run(title: String, button: String, _ action: @escaping (String?) async -> String?) {
+        working = true
+        Task {
+            defer { working = false }
+            guard let e = await action(nil) else { return }
+            if e == AppState.backupNeedsPassword {
+                ask = SudoAsk(title: title, button: button, error: e) { await action($0) }
+            } else {
+                problem = e
+            }
+        }
+    }
+
+    private func driveRow(_ d: Backup.Drive) -> some View {
+        var facts = [d.formatName, d.size.formatted(.byteCount(style: .file))]
+        if !d.linux { facts.append("Needs a Linux format such as ext4") }
+        else if let free = d.free { facts.append("\(free.formatted(.byteCount(style: .file))) free") }
+        else { facts.append("Not mounted") }
+        let chosen = d.id == drive?.id
+        return HStack(spacing: 10) {
+            if ready.count > 1, d.mount != nil, d.linux {
+                Button { driveID = d.id } label: { Image(systemName: chosen ? "largecircle.fill.circle" : "circle") }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(chosen ? "\(d.name), chosen" : "Choose \(d.name)")
+            }
+            Image(systemName: "externaldrive").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(d.name).lineLimit(1)
+                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(d.linux ? Color.secondary : Color.orange).lineLimit(1)
+            }
+            Spacer()
+            if d.linux {
+                if d.mount == nil {
+                    Button("Mount") { run(title: "Mount \(d.name)", button: "Mount") { await state.backupMount(d, password: $0) } }
+                        .disabled(busy)
+                } else {
+                    Button("Eject") { run(title: "Eject \(d.name)", button: "Eject") { await state.backupEject(d, password: $0) } }
+                        .disabled(busy)
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func folderRow(_ f: Backup.Folder) -> some View {
+        let saved = last(f)
+        let big = tooBig([f])
+        var facts: [String] = []
+        if let bytes = f.bytes {
+            facts.append(bytes.formatted(.byteCount(style: .file)))
+            if drive != nil {
+                if let t = saved?.time { facts.append("Backed up " + t.formatted(.relative(presentation: .named))) }
+                else { facts.append(saved == nil ? "Not backed up yet" : "Last backup didn't finish") }
+            }
+            if big { facts.append("More than the drive has free") }
+        } else {
+            facts.append("Not on the Spark")
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: f.source == Backup.hf ? "face.smiling" : "folder").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Backup.display(f.source)).font(f.source == Backup.hf ? .body : .body.monospaced())
+                    .lineLimit(1).truncationMode(.middle)
+                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(big ? Color.red : Color.secondary).lineLimit(1)
+            }
+            Spacer()
+            if f.source != Backup.hf {
+                Button("Remove") { Task { await state.backupRemove(f.source) } }
+                    .disabled(state.route == nil)
+                    .help("Stop backing up this folder. Nothing is deleted.")
+            }
+            Button("Back Up") { backUp([f.source]) }
+                .disabled(drive == nil || busy || f.bytes == nil || big)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func savedRow(_ s: Backup.Saved) -> some View {
+        var facts = [s.bytes.formatted(.byteCount(style: .file)),
+                     s.time.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Unfinished"]
+        if s.host != status?.host { facts.insert("From \(s.host)", at: 0) }
+        return HStack(spacing: 10) {
+            Image(systemName: s.source == Backup.hf ? "face.smiling" : "folder").foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Backup.display(s.source)).font(s.source == Backup.hf ? .body : .body.monospaced())
+                    .lineLimit(1).truncationMode(.middle)
+                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer()
+            Button("Restore…") { restoring = s }.disabled(busy)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func jobRow(_ key: String, _ title: String, _ j: Job) -> some View {
+        let step = status?.steps[key]?.split(separator: "|", maxSplits: 1).map(String.init)
+        var name = title
+        if let step, step.count == 2 {
+            name += " " + step[1]
+            if let n = step[0].split(separator: "/").last, n != "1" { name += " (\(step[0].replacingOccurrences(of: "/", with: " of ")))" }
+        }
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name).lineLimit(1).truncationMode(.middle)
+                if j.state == .running {
+                    ProgressView(value: j.percent ?? 0)
+                    Text(j.last.isEmpty ? "Starting…" : Backup.progress(j.last)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    Text(j.last.isEmpty ? "Failed" : j.last).font(.caption).foregroundStyle(.red).lineLimit(2)
+                }
+            }
+            Spacer()
+            if j.state == .running {
+                Button("Cancel") { Task { await state.backupCancel(key) } }
+            } else {
+                Button("Dismiss") { Task { await state.backupDismiss(key) } }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+private struct AddBackupFolderSheet: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
+    @State private var path = ""
+    @State private var working = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Add Folder").font(.headline)
+            TextField("Folder on the Spark, e.g. ~/projects", text: $path)
+                .textFieldStyle(.roundedBorder)
+                .font(.body.monospaced())
+                .disabled(working)
+                .onSubmit(submit)
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red).font(.callout)
+            }
+            HStack {
+                if working { ProgressView().controlSize(.small) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Add", action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(path.trimmingCharacters(in: .whitespaces).isEmpty || working)
+            }
+        }
+        .padding(20)
+        .frame(width: 420)
+    }
+
+    private func submit() {
+        guard !path.trimmingCharacters(in: .whitespaces).isEmpty, !working else { return }
+        working = true
+        Task {
+            error = await state.backupAdd(path)
+            working = false
+            if error == nil { dismiss() }
+        }
+    }
+}

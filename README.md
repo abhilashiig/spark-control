@@ -110,6 +110,9 @@ Chats get a title automatically, and you can edit and resend any message.
 - **Wi-Fi:** see the networks your Spark can reach and switch it to another. You're warned first when the
   switch could cut you off (you reach it over that Wi-Fi, or over Tailscale riding on it), and a network it
   can't join sends it back to the one it was on.
+- **Backup:** plug an SSD into the Spark's USB-C port and back up its Hugging Face cache and any folders you
+  choose to it, into a folder named after the Spark. Only what changed is copied and nothing on the drive is
+  ever deleted. Restore any backup, even another Spark's, and pick how it merges with what's already there.
 - **ComfyUI** for image generation: installed and started on the Spark, opened in your browser.
 
 <img src="docs/screenshots/light/comfyui.png" width="860" alt="The ComfyUI page: start the server and download starter image models">

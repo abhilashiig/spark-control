@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Pane: Hashable {
-    case chat, models, model(UUID), connect, discovered, huggingFace, tensorfold, vllm, comfy, spark, sshKeys, wifi, terminal, requests, usage, logs
+    case chat, models, model(UUID), connect, discovered, huggingFace, tensorfold, vllm, comfy, spark, sshKeys, wifi, backup, terminal, requests, usage, logs
 }
 
 /// `--args -demo YES`: the mode the README's screenshots are taken in. Full screen, a generic hostname, and
@@ -16,7 +16,7 @@ struct MainView: View {
     /// `open -a "Spark Control" --args -startPage terminal` opens on that page (how the README's screenshots are taken).
     @State private var selection: Pane? = {
         let pages: [String: Pane] = ["chat": .chat, "models": .models, "tensorfold": .tensorfold, "vllm": .vllm, "ollama": .discovered, "huggingface": .huggingFace,
-                                     "comfyui": .comfy, "spark": .spark, "sshkeys": .sshKeys, "wifi": .wifi, "terminal": .terminal,
+                                     "comfyui": .comfy, "spark": .spark, "sshkeys": .sshKeys, "wifi": .wifi, "backup": .backup, "terminal": .terminal,
                                      "requests": .requests, "usage": .usage, "logs": .logs, "connect": .connect]
         return UserDefaults.standard.string(forKey: "startPage").flatMap { pages[$0.lowercased()] } ?? .models
     }()
@@ -45,6 +45,7 @@ struct MainView: View {
             case .spark: SparkView()
             case .sshKeys: SSHKeysView()
             case .wifi: WiFiView()
+            case .backup: BackupView()
             case .terminal: TerminalPage()
             case .requests: RequestsView()
             case .usage: UsageView()
@@ -131,6 +132,7 @@ private struct Sidebar: View {
                     row("Terminal", "apple.terminal", .terminal)
                     row("SSH Keys", "key", .sshKeys)
                     row("Wi-Fi", "wifi", .wifi)
+                    row("Backup", "externaldrive", .backup)
                 }
                 .padding(.top, 10)
             }
@@ -222,7 +224,7 @@ private struct JumpList: View {
         ("vLLM", "triangle", .vllm), ("Ollama", "tray", .discovered), ("Hugging Face", "face.smiling", .huggingFace),
         ("ComfyUI", "photo", .comfy), ("Overview", "gauge.with.needle", .spark), ("Requests", "arrow.left.arrow.right", .requests),
         ("Usage", "chart.bar", .usage), ("Logs", "doc.text", .logs), ("Terminal", "apple.terminal", .terminal),
-        ("SSH Keys", "key", .sshKeys), ("Wi-Fi", "wifi", .wifi), ("API Access", "chevron.left.forwardslash.chevron.right", .connect),
+        ("SSH Keys", "key", .sshKeys), ("Wi-Fi", "wifi", .wifi), ("Backup", "externaldrive", .backup), ("API Access", "chevron.left.forwardslash.chevron.right", .connect),
     ]
 
     private var matches: [(String, String, Pane)] {

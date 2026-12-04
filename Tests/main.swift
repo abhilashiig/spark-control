@@ -963,6 +963,99 @@ try? FileManager.default.removeItem(at: hfHub)
 check(TensorFold.deleteScript(q27).contains("hfrm 'models--z-lab--Qwen3.8-27B-DFlash2'") && !TensorFold.deleteScript(q27).contains("rm -rf \"$H/\"'"),
       "catalog deletes go through hfrm")
 
+// Backup: USB drives, folder list, and backup/restore jobs (fake Spark home with stub rsync, du, df and hostname)
+let lsblkJSON = #"{"blockdevices":[{"name":"/dev/nvme0n1","type":"disk","tran":"nvme","fstype":null,"label":null,"size":4000000000000,"fsavail":null,"mountpoint":null,"model":"Internal","children":[{"name":"/dev/nvme0n1p2","type":"part","tran":null,"fstype":"ext4","label":null,"size":3990000000000,"fsavail":"100","mountpoint":"/","model":null}]},{"name":"/dev/sda","type":"disk","tran":"usb","fstype":null,"label":null,"size":2000000000000,"fsavail":null,"mountpoint":null,"model":"Samsung T9  ","serial":"S6X1","children":[{"name":"/dev/sda1","type":"part","tran":null,"fstype":"ext4","label":"Models","uuid":"1b2c-3d","size":"1999000000000","fsavail":"1500000000000","mountpoint":"/media/me/Models","model":null},{"name":"/dev/sda2","type":"part","tran":null,"fstype":"exfat","label":"","size":1000,"fsavail":null,"mountpoint":null,"model":null}]},{"name":"/dev/sdb","type":"disk","tran":"usb","fstype":"btrfs","label":null,"size":5,"fsavail":null,"mountpoint":null,"model":"Stick"},{"name":"/dev/sdc","type":"disk","tran":"usb","fstype":null,"label":null,"size":2000000000,"fsavail":null,"mountpoint":null,"model":"Blank"},{"name":"/dev/sdd","type":"disk","tran":"usb","fstype":null,"size":0,"model":"SD/MMC"},{"name":"/dev/sde","type":"disk","tran":"usb","model":"Win","children":[{"name":"/dev/sde1","fstype":null,"size":16777216},{"name":"/dev/sde2","fstype":"ntfs","size":3000000000}]}]}"#
+let bkStatus = Backup.parse("HOST|spark1|1\nLSBLK|\(lsblkJSON)\nSTEP|backup-sda1|2/3|proj\nFOLDER|123|hf\nFOLDER||~/gone\nFOLDER|7|~/a|b\n"
+    + "SAVED|/media/me/Models|spark1|huggingface-hub|1700000000|99|1|hf\nSAVED|/media/me/Models|old|proj||5||~/proj\nJOB|backup|sda1|running|  1,234  45%  110.25MB/s    0:01:23 (xfr#1, to-chk=1/3)\n")
+check(bkStatus.host == "spark1" && bkStatus.rsync && bkStatus.running, "backup status: host, rsync and a running job")
+check(bkStatus.drives.map(\.device) == ["/dev/sda1", "/dev/sda2", "/dev/sdb", "/dev/sdc", "/dev/sde2"],
+      "only USB disks are drives; an unpartitioned disk counts; empty card slots and small helper partitions don't: \(bkStatus.drives)")
+check(!bkStatus.drives[3].linux && bkStatus.drives[3].formatName == "Not formatted" && bkStatus.drives[0].serial == "S6X1",
+      "a blank disk is listed so it can be formatted; partitions carry their disk's serial")
+check(bkStatus.drives[0].linux && bkStatus.drives[0].name == "Models" && bkStatus.drives[0].size == 1_999_000_000_000 && bkStatus.drives[0].free == 1_500_000_000_000
+      && bkStatus.drives[0].mount == "/media/me/Models", "a mounted ext4 partition, sizes given as strings")
+check(!bkStatus.drives[1].linux && bkStatus.drives[1].formatName == "exFAT" && bkStatus.drives[1].name == "Samsung T9" && bkStatus.drives[1].free == nil,
+      "exFAT isn't offered; an unlabelled partition takes the disk's model")
+check(bkStatus.folders == [Backup.Folder(source: "hf", bytes: 123), Backup.Folder(source: "~/gone", bytes: nil), Backup.Folder(source: "~/a|b", bytes: 7)],
+      "folders parse, a missing one without a size, a | in a path kept")
+check(bkStatus.saved.count == 2 && bkStatus.saved[0].time == Date(timeIntervalSince1970: 1_700_000_000) && bkStatus.saved[0].exists
+      && bkStatus.saved[1].time == nil && !bkStatus.saved[1].exists && bkStatus.saved[1].host == "old", "saved backups parse")
+check(bkStatus.steps["backup-sda1"] == "2/3|proj" && Backup.progress(bkStatus.backups[0].last) == "45% · 110.25MB/s · 0:01:23 left"
+      && bkStatus.backups[0].percent == 0.45, "transfer step and rsync progress")
+let bkDrive = bkStatus.drives[0]
+let bkSaved = Backup.Saved(mount: "/m", host: "h", name: "proj", source: "~/proj", time: nil, bytes: 0, exists: true)
+for (name, s) in [("backup status", Backup.statusScript), ("backup prepare", Backup.prepareScripts("/dev/sda1").user), ("backup prepare root", Backup.prepareScripts("/dev/sda1").root),
+                  ("backup eject", Backup.ejectScripts("/dev/sda1").user), ("backup eject root", Backup.ejectScripts("/dev/sda1").root),
+                  ("backup format", Backup.formatScript(bkDrive)), ("backup add", Backup.addScript("~/it's $x")), ("backup remove", Backup.removeScript("~/x")),
+                  ("backup run", Backup.backupScript(bkDrive, sources: ["hf", "~/a b"])), ("restore", Backup.restoreScript(bkSaved, merge: .replace))] {
+    let (code, out) = bash(s, syntaxOnly: true)
+    check(code == 0, "\(name) script parses: \(out)")
+}
+check(Backup.formatScript(bkDrive).contains("grep -qw usb || {") && Backup.formatScript(bkDrive).contains("-L 'Models' \"$DEV\""),
+      "format refuses non-USB devices and keeps the drive's name")
+// Format refuses a device that isn't the confirmed drive any more (stub lsblk: USB, the UUID and size from $LS).
+let fmtBin = FileManager.default.temporaryDirectory.appending(path: "selfcheck-format-\(getpid())")
+try! FileManager.default.createDirectory(at: fmtBin, withIntermediateDirectories: true)
+for (n, body) in [("lsblk", #"case "$*" in *TRAN*) echo usb;; *UUID*) echo "${LS%% *}";; *SIZE*) echo " ${LS#* }";; *PKNAME*) echo /dev/sda;; *SERIAL*) echo "$SERIAL";; esac"#),
+                  ("mkfs.ext4", #"echo erased > "$OUT""#), ("sync", "true"), ("umount", "true")] {
+    try! "#!/bin/bash\n\(body)\n".write(to: fmtBin.appending(path: n), atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fmtBin.appending(path: n).path)
+}
+let fmtOut = fmtBin.appending(path: "out").path
+let swapped = bash(Backup.formatScript(bkDrive), env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "9999-new 1999000000000", "SERIAL": "S6X1", "OUT": fmtOut])
+let otherDisk = bash(Backup.formatScript(bkDrive), env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "1b2c-3d 1999000000000", "SERIAL": "OTHER", "OUT": fmtOut])
+check(otherDisk.0 != 0 && !FileManager.default.fileExists(atPath: fmtOut), "the same UUID and size on another disk isn't erased")
+check(swapped.0 != 0 && swapped.1.contains("no longer the drive you chose") && !FileManager.default.fileExists(atPath: fmtOut),
+      "a different drive under the same name isn't erased: \(swapped.1)")
+_ = bash(Backup.formatScript(bkDrive) + "\nexit 0", env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "1b2c-3d 1999000000000", "SERIAL": "S6X1", "OUT": fmtOut])
+check(FileManager.default.fileExists(atPath: fmtOut), "the confirmed drive is formatted")
+try? FileManager.default.removeItem(at: fmtBin)
+// The real path: the job resolves links, and macOS's temporary folder is under one (/var → /private/var).
+let bkHome = URL(fileURLWithPath: String(cString: realpath(FileManager.default.temporaryDirectory.path, nil))).appending(path: "selfcheck-backup-\(getpid())")
+let bkBin = bkHome.appending(path: "bin")
+for d in ["bin", "drive/SparkBackups/spark1/notes", ".cache/huggingface/hub", "proj", "notes"] {
+    try! FileManager.default.createDirectory(at: bkHome.appending(path: d), withIntermediateDirectories: true)
+}
+for (n, body) in [("rsync", #"[ "$1" = -aHn ] && { echo "Total transferred file size: ${BK_SIZE:-1,000} bytes"; exit; }; echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d""#),
+                  ("du", #"printf '100\t%s\n' "$2""#), ("df", #"printf 'h\nx 1 1 1000 1%% /\n'"#), ("hostname", "echo spark1")] {
+    try! "#!/bin/bash\n\(body)\n".write(to: bkBin.appending(path: n), atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bkBin.appending(path: n).path)
+}
+let bkEnv = ["HOME": bkHome.path, "PATH": bkBin.path + ":/usr/bin:/bin"]
+var bkMounted = bkDrive
+bkMounted.mount = bkHome.appending(path: "drive").path
+let manifest = bkHome.appending(path: "drive/SparkBackups/spark1/.spark-control")
+_ = bash(Backup.backupScript(bkMounted, sources: ["hf", "~/proj", "~/notes"]) + "\nwait", env: bkEnv)
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkEnv)
+let rows = ((try? String(contentsOf: manifest, encoding: .utf8)) ?? "").split(separator: "\n").map { $0.split(separator: "\t", omittingEmptySubsequences: false).map(String.init) }
+check(rows.map { $0[0] } == ["huggingface-hub", "proj", "notes-2"] && rows.map { $0[1] } == ["hf", "~/proj", "~/notes"] && rows.allSatisfy { Double($0[2]) != nil },
+      "each folder gets one name, kept across backups, never taking a folder already on the drive: \(rows)")
+let rsyncArgs = (try? String(contentsOf: bkHome.appending(path: "rsync-args"), encoding: .utf8)) ?? ""
+check(rsyncArgs.split(separator: "\n").count == 4 && !rsyncArgs.contains("--delete")
+      && rsyncArgs.contains("--exclude=*.incomplete --exclude=.locks/ \(bkHome.path)/.cache/huggingface/hub/ \(bkMounted.mount!)/SparkBackups/spark1/huggingface-hub/")
+      && rsyncArgs.contains("\(bkHome.path)/proj/ \(bkMounted.mount!)/SparkBackups/spark1/proj/"), "backups copy without deleting: \(rsyncArgs)")
+check(Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first?.state == .done, "the backup finished")
+var bkFull = bkEnv
+bkFull["BK_SIZE"] = "1,001"
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkFull)
+let bkFailed = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
+check(bkFailed?.state == .failed && bkFailed?.last.contains("Not enough space for proj") == true, "a backup bigger than the free space stops before copying: \(String(describing: bkFailed))")
+_ = bash(Jobs.dismiss(Backup.backupKey(bkMounted)), env: bkEnv)
+_ = bash(Backup.backupScript(bkMounted, sources: ["~"]) + "\nwait", env: bkEnv)
+let homeArgs = (try? String(contentsOf: bkHome.appending(path: "rsync-args"), encoding: .utf8))?.split(separator: "\n").last ?? ""
+check(homeArgs.contains("--exclude=/.cache/huggingface/hub/ --exclude=/drive/ "), "backing up the home folder leaves out the cache and the drive: \(homeArgs)")
+try? FileManager.default.removeItem(at: bkHome.appending(path: "rsync-args"))
+var bkRestore = bkSaved
+(bkRestore.mount, bkRestore.host) = (bkMounted.mount!, "spark1")
+_ = bash(Backup.restoreScript(bkRestore, merge: .addMissing) + "\nwait", env: bkEnv)
+check(((try? String(contentsOf: bkHome.appending(path: "rsync-args"), encoding: .utf8)) ?? "")
+      == "-aH --no-inc-recursive --info=progress2 --ignore-existing \(bkMounted.mount!)/SparkBackups/spark1/proj/ \(bkHome.path)/proj/\n", "restore merges into the folder's place")
+let folderList = bkHome.appending(path: ".local/share/spark-control/backup-folders")
+try! "~/a\n~/b\n".write(to: folderList, atomically: true, encoding: .utf8)
+_ = bash(Backup.removeScript("~/a"), env: bkEnv)
+check((try? String(contentsOf: folderList, encoding: .utf8)) == "~/b\n", "remove takes only that folder off the list")
+try? FileManager.default.removeItem(at: bkHome)
+
 let searchHTML = """
 <li><a href="/library/qwen3.8" class="group grid"><div><h2 title="qwen3.8"><span>qwen3.8</span></h2></div>
 <p class="mt-1 line-clamp-2 text-[15px]">Qwen3.8 &amp; friends.</p></a></li>

@@ -223,17 +223,39 @@ enum Backup {
 
     static func backupKey(_ d: Drive) -> String { Jobs.key("backup", String(d.device.split(separator: "/").last ?? "drive")) }
     static func restoreKey(_ s: Saved) -> String { Jobs.key("restore", s.name) }
+    /// A failed job keeps its step (which folder) and rsync's errors until dismissed.
+    static func dismissScript(_ key: String) -> String {
+        Jobs.dismiss(key) + "; rm -f \"${D:?}/$K.step\" \"${D:?}/$K.err\""
+    }
 
     /// `copy SRC DST WHAT [rsync flags]` copies SRC's contents into DST. A dry run first measures what would really
     /// be copied (files kept on one side but gone from the other don't offset new ones), and stops unless it fits.
+    /// rsync's errors go to `$K.err`, not the log, so the job's last line is a plain verdict: for files it may not
+    /// read or write (say a root-owned folder a container downloaded), how many, one of them, its owner and the
+    /// chown that fixes it. Files that vanish mid-copy (exit 24, e.g. a download finishing) aren't a failure.
     private static let copy = #"""
     copy() {
-      local s=$1 t=$2 w=$3 e bytes free; shift 3
+      local s=$1 t=$2 w=$3 e bytes free r=0 u f o top rel; shift 3
       e=$t; while [ ! -d "$e" ]; do e=${e%/*}; e=${e:-/}; done
-      bytes=$(rsync -aHn --stats "$@" "$s/" "$t/" | awk -F': ' '/^Total transferred file size/ {gsub(/[^0-9]/, "", $2); print $2}')
+      bytes=$(rsync -aHn --stats "$@" "$s/" "$t/" 2>/dev/null | awk -F': ' '/^Total transferred file size/ {gsub(/[^0-9]/, "", $2); print $2}')
       free=$(df -PB1 "$e" | awk 'NR==2{print $4}')
       [ "${bytes:-0}" -le "${free:-0}" ] || { echo "✗ Not enough space for $w: needs $(numfmt --to=iec "${bytes:-0}")B, $(numfmt --to=iec "${free:-0}")B free."; exit 1; }
-      mkdir -p "$t" && rsync -aH --no-inc-recursive --info=progress2 "$@" "$s/" "$t/"
+      mkdir -p "$t" || exit 1
+      rsync -aH --no-inc-recursive --info=progress2 "$@" "$s/" "$t/" 2> "$D/$K.err" || r=$?
+      [ $r = 0 ] || [ $r = 24 ] && return 0
+      echo
+      u=$(grep -c 'Permission denied' "$D/$K.err")
+      if [ "$u" -gt 0 ]; then
+        f=$(sed -n 's/^[^"]*"\([^"]*\)".*Permission denied.*/\1/p' "$D/$K.err" | head -1)
+        o=$(stat -c %U "$f" 2>/dev/null || stat -c %U "${f%/*}" 2>/dev/null)
+        case "$f" in "$s"/*) top=$s;; "$t"/*) top=$t;; *) top=${f%/*};; esac
+        rel=${f#"$top/"}; top="$top/${rel%%/*}"
+        echo "✗ $u file$([ "$u" = 1 ] || echo s) in $w couldn't be copied: permission denied on $f${o:+ (owned by $o)}. Fix with: sudo chown -R $(id -un): '$top'"
+      else
+        f=$(grep -v '^rsync error' "$D/$K.err" | tail -1)
+        echo "✗ Copying $w failed: ${f:-rsync stopped with code $r}"
+      fi
+      exit 1
     }
 
     """#
@@ -245,7 +267,7 @@ enum Backup {
     /// itself (say ~ or /media) leaves those out, so the cache isn't copied twice and the drive never copies itself.
     static func backupScript(_ d: Drive, sources: [String]) -> String {
         Jobs.launch(backupKey(d), prelude + copy + """
-        trap 'rm -f "$D/$K.step"' EXIT
+        trap '[ -f "$D/$K.ok" ] && rm -f "$D/$K.step" "$D/$K.err"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
         M=\(SSH.quote(d.mount ?? "/nonexistent")); R="$M/\(root)/$HOST"; MF="$R/.spark-control"
         mkdir -p "$R" && touch "$MF" || exit 1
@@ -267,7 +289,7 @@ enum Backup {
           for o in "$(cd "$H" 2>/dev/null && pwd -P)" "$(cd "$M" && pwd -P)"; do
             case "$o/" in "$p/"?*) x+=(--exclude="/${o#"$p/"}/");; esac
           done
-          copy "$p" "$R/$n" "$(basename "$p")" "${x[@]}" || exit 1
+          copy "$p" "$R/$n" "$(basename "$p")" "${x[@]}"
           awk -F'\\t' -v OFS='\\t' -v n="$n" -v t="$(date +%s)" '$1 == n {$3 = t} {print}' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"
         done
         sync; touch "$D/$K.ok"
@@ -278,12 +300,13 @@ enum Backup {
     /// Files only on the Spark are kept whatever the choice.
     static func restoreScript(_ s: Saved, merge: Merge) -> String {
         Jobs.launch(restoreKey(s), prelude + copy + """
-        trap 'rm -f "$D/$K.step"' EXIT
+        trap '[ -f "$D/$K.ok" ] && rm -f "$D/$K.step" "$D/$K.err"' EXIT
         command -v rsync >/dev/null || { echo "✗ rsync isn't installed on the Spark (sudo apt install rsync)."; exit 1; }
         S=\(SSH.quote("\(s.mount)/\(root)/\(s.host)/\(s.name)")); T=$(src \(SSH.quote(s.source)))
         [ -d "$S" ] || { echo "✗ The backup isn't on the drive any more."; exit 1; }
         echo "1/1|\(s.name)" > "$D/$K.step"
-        copy "$S" "$T" "$(basename "$T")"\(merge.flag) && sync && touch "$D/$K.ok"
+        copy "$S" "$T" "$(basename "$T")"\(merge.flag)
+        sync; touch "$D/$K.ok"
         """)
     }
 

@@ -72,7 +72,7 @@ extension AppState {
     }
 
     func backupDismiss(_ key: String) async {
-        _ = await tfRun(Jobs.dismiss(key), timeout: 30)
+        _ = await tfRun(Backup.dismissScript(key), timeout: 30)
         await backupRefresh(quick: true)
     }
 
@@ -242,8 +242,8 @@ struct BackupView: View {
     }
 
     private var transfers: [(key: String, title: String, job: Job)] {
-        let b = (status?.backups ?? []).map { (Jobs.key("backup", $0.id), "Backing up", $0) }
-        let r = (status?.restores ?? []).map { (Jobs.key("restore", $0.id), "Restoring", $0) }
+        let b = (status?.backups ?? []).map { (Jobs.key("backup", $0.id), $0.state == .running ? "Backing up" : "Couldn't back up", $0) }
+        let r = (status?.restores ?? []).map { (Jobs.key("restore", $0.id), $0.state == .running ? "Restoring" : "Couldn't restore", $0) }
         return (b + r).filter { $0.2.state != .done }.map { (key: $0.0, title: $0.1, job: $0.2) }
     }
 
@@ -353,7 +353,7 @@ struct BackupView: View {
         var name = title
         if let step, step.count == 2 {
             name += " " + step[1]
-            if let n = step[0].split(separator: "/").last, n != "1" { name += " (\(step[0].replacingOccurrences(of: "/", with: " of ")))" }
+            if j.state == .running, let n = step[0].split(separator: "/").last, n != "1" { name += " (\(step[0].replacingOccurrences(of: "/", with: " of ")))" }
         }
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {

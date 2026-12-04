@@ -1021,7 +1021,7 @@ let bkBin = bkHome.appending(path: "bin")
 for d in ["bin", "drive/SparkBackups/spark1/notes", ".cache/huggingface/hub", "proj", "notes"] {
     try! FileManager.default.createDirectory(at: bkHome.appending(path: d), withIntermediateDirectories: true)
 }
-for (n, body) in [("rsync", #"[ "$1" = -aHn ] && { echo "Total transferred file size: ${BK_SIZE:-1,000} bytes"; exit; }; echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d""#),
+for (n, body) in [("rsync", #"[ "$1" = -aHn ] && { echo "Total transferred file size: ${BK_SIZE:-1,000} bytes"; exit; }; echo "$*" >> "$HOME/rsync-args"; for a; do d=$a; done; mkdir -p "$d"; [ -z "$BK_ERR" ] || { printf '%s\nrsync error: some files/attrs were not transferred (code 23)\n' "$BK_ERR" >&2; }; exit ${BK_RC:-0}"#),
                   ("du", #"printf '100\t%s\n' "$2""#), ("df", #"printf 'h\nx 1 1 1000 1%% /\n'"#), ("hostname", "echo spark1")] {
     try! "#!/bin/bash\n\(body)\n".write(to: bkBin.appending(path: n), atomically: true, encoding: .utf8)
     try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bkBin.appending(path: n).path)
@@ -1045,7 +1045,21 @@ bkFull["BK_SIZE"] = "1,001"
 _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkFull)
 let bkFailed = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
 check(bkFailed?.state == .failed && bkFailed?.last.contains("Not enough space for proj") == true, "a backup bigger than the free space stops before copying: \(String(describing: bkFailed))")
-_ = bash(Jobs.dismiss(Backup.backupKey(bkMounted)), env: bkEnv)
+_ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
+// A file rsync can't read fails the backup with what to do; files that vanished mid-copy (24) don't.
+var bkDenied = bkEnv
+(bkDenied["BK_RC"], bkDenied["BK_ERR"]) = ("23", "rsync: [sender] send_files failed to open \"\(bkHome.path)/proj/sub/t.json\": Permission denied (13)")
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkDenied)
+let denied = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
+check(denied?.state == .failed && denied?.last == "✗ 1 file in proj couldn't be copied: permission denied on \(bkHome.path)/proj/sub/t.json. Fix with: sudo chown -R \(NSUserName()): '\(bkHome.path)/proj/sub'",
+      "an unreadable file is named with the chown that fixes it: \(String(describing: denied))")
+check(bash(Backup.quickScript, env: bkEnv).1.contains("STEP|backup-sda1|1/1|proj"), "a failed backup keeps which folder it was on")
+_ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
+check(!bash(Backup.quickScript, env: bkEnv).1.contains("STEP|"), "dismissing clears it")
+var bkVanished = bkEnv
+bkVanished["BK_RC"] = "24"
+_ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkVanished)
+check(Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first?.state == .done, "files vanishing mid-copy don't fail a backup")
 _ = bash(Backup.backupScript(bkMounted, sources: ["~"]) + "\nwait", env: bkEnv)
 let homeArgs = (try? String(contentsOf: bkHome.appending(path: "rsync-args"), encoding: .utf8))?.split(separator: "\n").last ?? ""
 check(homeArgs.contains("--exclude=/.cache/huggingface/hub/ --exclude=/drive/ "), "backing up the home folder leaves out the cache and the drive: \(homeArgs)")

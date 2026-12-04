@@ -112,7 +112,7 @@ Chats get a title automatically, and you can edit and resend any message.
   can't join sends it back to the one it was on.
 - **Backup:** plug an SSD into the Spark's USB-C port and back up its Hugging Face cache and any folders you
   choose to it, into a folder named after the Spark. Only what changed is copied and nothing on the drive is
-  ever deleted. Restore any backup, even another Spark's, and pick how it merges with what's already there.
+  ever deleted. A drive in another format can be erased as ext4 from the app, after you confirm. Restore any backup, even another Spark's, and pick how it merges with what's already there.
 - **ComfyUI** for image generation: installed and started on the Spark, opened in your browser.
 
 <img src="docs/screenshots/light/comfyui.png" width="860" alt="The ComfyUI page: start the server and download starter image models">
@@ -156,8 +156,8 @@ print(reply.choices[0].message.content)
 - The app reaches the Spark over **SSH with your own key**, and its models over your network or Tailscale.
 - **Services without a login stay private:** ComfyUI and the DGX Dashboard listen only on the Spark itself
   and are reached through SSH tunnels.
-- **Nothing is installed on the Spark unless you ask for it**, and only Ollama's installer needs `sudo`
-  (your password is used once and never stored).
+- **Nothing is installed on the Spark unless you ask for it**, and only Ollama's installer and
+  mounting or formatting a backup drive need `sudo` (your password is used once and never stored).
 - **Costs are estimates** from the prices you set. Nothing is billed.
 
 Settings, chats and usage history live in one SQLite database in `~/Library/Application Support/Spark Control/`.

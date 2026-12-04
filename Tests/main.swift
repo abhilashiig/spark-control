@@ -983,11 +983,13 @@ let bkDrive = bkStatus.drives[0]
 let bkSaved = Backup.Saved(mount: "/m", host: "h", name: "proj", source: "~/proj", time: nil, bytes: 0, exists: true)
 for (name, s) in [("backup status", Backup.statusScript), ("backup prepare", Backup.prepareScripts("/dev/sda1").user), ("backup prepare root", Backup.prepareScripts("/dev/sda1").root),
                   ("backup eject", Backup.ejectScripts("/dev/sda1").user), ("backup eject root", Backup.ejectScripts("/dev/sda1").root),
-                  ("backup add", Backup.addScript("~/it's $x")), ("backup remove", Backup.removeScript("~/x")),
+                  ("backup format", Backup.formatScript(bkDrive)), ("backup add", Backup.addScript("~/it's $x")), ("backup remove", Backup.removeScript("~/x")),
                   ("backup run", Backup.backupScript(bkDrive, sources: ["hf", "~/a b"])), ("restore", Backup.restoreScript(bkSaved, merge: .replace))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
+check(Backup.formatScript(bkDrive).contains("grep -qw usb || {") && Backup.formatScript(bkDrive).contains("-L 'Models' \"$DEV\""),
+      "format refuses non-USB devices and keeps the drive's name")
 // The real path: the job resolves links, and macOS's temporary folder is under one (/var → /private/var).
 let bkHome = URL(fileURLWithPath: String(cString: realpath(FileManager.default.temporaryDirectory.path, nil))).appending(path: "selfcheck-backup-\(getpid())")
 let bkBin = bkHome.appending(path: "bin")

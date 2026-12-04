@@ -16,11 +16,11 @@ extension AppState {
 
     /// Runs `user`; if that fails, `root` under sudo: `sudo -n` without a password, `sudo -S` with one over stdin.
     /// Returns an error, or nil.
-    func backupPrivileged(_ s: (user: String, root: String), password: String?) async -> String? {
-        if password == nil, let r = await tfRun(s.user, timeout: 60), r.code == 0 { return nil }
+    func backupPrivileged(_ s: (user: String?, root: String), password: String?) async -> String? {
+        if password == nil, let user = s.user, let r = await tfRun(user, timeout: 60), r.code == 0 { return nil }
         let sudo = password == nil ? "sudo -n" : "sudo -S -p ''"
         guard let r = await tfRun("\(sudo) bash -c \(SSH.quote(s.root)) _ \"$(id -u)\" \"$(id -g)\" \"$(hostname -s)\"",
-                                  timeout: 120, input: password) else { return "The Spark is unreachable." }
+                                  timeout: 900, input: password) else { return "The Spark is unreachable." }
         if r.code == 0 { return nil }
         let out = r.output.trimmingCharacters(in: .whitespacesAndNewlines)
         if out.contains("password") { return password == nil ? Self.backupNeedsPassword : "Wrong password." }
@@ -37,6 +37,13 @@ extension AppState {
     func backupEject(_ d: Backup.Drive, password: String? = nil) async -> String? {
         let e = await backupPrivileged(Backup.ejectScripts(d.device), password: password)
         if e == nil { event("Ejected \(d.name). It can be unplugged.") }
+        await backupRefresh()
+        return e
+    }
+
+    func backupFormat(_ d: Backup.Drive, password: String? = nil) async -> String? {
+        let e = await backupPrivileged((nil, Backup.formatScript(d)), password: password)
+        if e == nil { event("Formatted \(d.name) as ext4 for backups") }
         await backupRefresh()
         return e
     }
@@ -93,6 +100,7 @@ struct BackupView: View {
     @State private var problem: String?
     @State private var restoring: Backup.Saved?
     @State private var adding = false
+    @State private var formatting: Backup.Drive?
 
     private struct SudoAsk: Identifiable {
         let id = UUID()
@@ -177,13 +185,21 @@ struct BackupView: View {
             SudoPasswordSheet(title: a.title, button: a.button, target: state.sshTarget ?? "", error: a.error, run: a.run)
         }
         .sheet(isPresented: $adding) { AddBackupFolderSheet() }
+        .confirmationDialog("Erase \(formatting?.name ?? "")?", isPresented: Binding { formatting != nil } set: { if !$0 { formatting = nil } },
+                            presenting: formatting) { d in
+            Button("Erase and Format", role: .destructive) {
+                run(title: "Format \(d.name)", button: "Format") { await state.backupFormat(d, password: $0) }
+            }
+        } message: { d in
+            Text(eraseMessage(d))
+        }
         .alert(problem ?? "", isPresented: Binding { problem != nil } set: { if !$0 { problem = nil } }) {}
         .confirmationDialog("Restore \(restoring.map { Backup.display($0.source) } ?? "")?",
                             isPresented: Binding { restoring != nil } set: { if !$0 { restoring = nil } },
                             presenting: restoring) { s in
             if s.exists {
                 ForEach(Backup.Merge.allCases, id: \.self) { m in
-                    Button(m.title) { Task { await state.backupRestore(s, merge: m) } }
+                    Button(m.title, role: m == .replace ? .destructive : nil) { Task { await state.backupRestore(s, merge: m) } }
                 }
             } else {
                 Button("Restore") { Task { await state.backupRestore(s, merge: .keepNewer) } }
@@ -193,6 +209,14 @@ struct BackupView: View {
             Text(s.exists ? "\(target(s)) is already on the Spark. Files only on the Spark are kept."
                           : "Copies \(size) to \(target(s)).")
         }
+    }
+
+    private func eraseMessage(_ d: Backup.Drive) -> String {
+        var what = "Everything on it"
+        if let free = d.free { what += ", \((d.size - free).formatted(.byteCount(style: .file))) in use," }
+        let backups = (status?.saved ?? []).filter { $0.mount == d.mount }.count
+        if backups > 0 { what += " including \(backups) backup\(backups == 1 ? "" : "s")," }
+        return "\(what) is erased for good and the drive is formatted as ext4 for backups."
     }
 
     private func mounts(_ s: Backup.Status) -> [String] { s.drives.map { "\($0.device)|\($0.mount ?? "")" } }
@@ -260,14 +284,14 @@ struct BackupView: View {
                 Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(d.linux ? Color.secondary : Color.orange).lineLimit(1)
             }
             Spacer()
-            if d.linux {
-                if d.mount == nil {
-                    Button("Mount") { run(title: "Mount \(d.name)", button: "Mount") { await state.backupMount(d, password: $0) } }
-                        .disabled(busy)
-                } else {
-                    Button("Eject") { run(title: "Eject \(d.name)", button: "Eject") { await state.backupEject(d, password: $0) } }
-                        .disabled(busy)
-                }
+            Button("Format…", role: .destructive) { formatting = d }
+                .disabled(busy)
+            if d.mount != nil {
+                Button("Eject") { run(title: "Eject \(d.name)", button: "Eject") { await state.backupEject(d, password: $0) } }
+                    .disabled(busy)
+            } else if d.linux {
+                Button("Mount") { run(title: "Mount \(d.name)", button: "Mount") { await state.backupMount(d, password: $0) } }
+                    .disabled(busy)
             }
         }
         .padding(.vertical, 2)

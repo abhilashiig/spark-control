@@ -190,6 +190,22 @@ enum Backup {
                 "sync; umount \(d) && { rmdir /mnt/spark-backup/\(SSH.quote(String(device.split(separator: "/").last ?? ""))) 2>/dev/null; true; }")
     }
 
+    /// Erases the drive as ext4 (keeping its name when it fits ext4's 16 bytes), then mounts it and makes this Spark's
+    /// folder, like `prepareScripts`. Root only. Refuses anything that isn't on a USB disk, whatever the app asked for.
+    /// No reserved blocks: the drive holds only backups, so root needs no spare room on it.
+    static func formatScript(_ d: Drive) -> String {
+        let label = !d.label.isEmpty && d.label.utf8.count <= 16 ? d.label : "SparkBackup"
+        return """
+        set -e; DEV=\(SSH.quote(d.device))
+        lsblk -sno TRAN "$DEV" | grep -qw usb || { echo "$DEV isn't a USB drive. Refusing to format it."; exit 1; }
+        sync
+        lsblk -rno MOUNTPOINT "$DEV" | grep -q . && umount "$DEV"
+        mkfs.ext4 -F -q -m 0 -L \(SSH.quote(label)) "$DEV"
+        udevadm settle 2>/dev/null || true
+
+        """ + prepareScripts(d.device).root
+    }
+
     // MARK: Transfers
 
     static func backupKey(_ d: Drive) -> String { Jobs.key("backup", String(d.device.split(separator: "/").last ?? "drive")) }

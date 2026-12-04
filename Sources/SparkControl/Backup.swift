@@ -18,6 +18,8 @@ enum Backup {
         var label: String
         var format: String
         var uuid = ""
+        /// The disk's, also for its partitions.
+        var serial = ""
         var size: Int64
         /// Only while mounted.
         var free: Int64?
@@ -25,7 +27,7 @@ enum Backup {
         var id: String { device }
         var linux: Bool { linuxFormats.contains(format) }
         var name: String { !label.isEmpty ? label : !model.isEmpty ? model : device }
-        var formatName: String { ["vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS", "ntfs3": "NTFS", "hfsplus": "Mac OS Extended", "apfs": "APFS"][format] ?? format }
+        var formatName: String { format.isEmpty ? "Not formatted" : ["vfat": "FAT32", "exfat": "exFAT", "ntfs": "NTFS", "ntfs3": "NTFS", "hfsplus": "Mac OS Extended", "apfs": "APFS"][format] ?? format }
     }
 
     struct Folder: Identifiable, Hashable {
@@ -93,7 +95,7 @@ enum Backup {
     /// Drives and transfers only: cheap enough to poll for a drive being plugged in.
     static let quickScript = prelude + #"""
     echo "HOST|$HOST|$(command -v rsync >/dev/null && echo 1)"
-    echo "LSBLK|$(lsblk -J -b -p -o NAME,TYPE,TRAN,FSTYPE,LABEL,UUID,SIZE,FSAVAIL,MOUNTPOINT,MODEL 2>/dev/null | tr -d '\n')"
+    echo "LSBLK|$(lsblk -J -b -p -o NAME,TYPE,TRAN,FSTYPE,LABEL,UUID,SIZE,FSAVAIL,MOUNTPOINT,MODEL,SERIAL 2>/dev/null | tr -d '\n')"
     for f in "$D"/backup-*.step "$D"/restore-*.step; do [ -f "$f" ] && k=${f##*/} && echo "STEP|${k%.step}|$(cat "$f")"; done
     """# + "\n" + Jobs.lines("backup") + "\n" + Jobs.lines("restore")
 
@@ -144,6 +146,7 @@ enum Backup {
     }
 
     /// File systems on USB disks, from `lsblk -J -b`: a disk's partitions, or the disk itself when it has no table.
+    /// One without a file system (a blank disk or partition) is listed too, so it can be formatted.
     /// Older lsblk writes numbers as strings.
     static func drives(_ json: String) -> [Drive] {
         guard let top = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
@@ -151,11 +154,10 @@ enum Backup {
         func str(_ v: Any?) -> String { (v as? String)?.trimmingCharacters(in: .whitespaces) ?? "" }
         func num(_ v: Any?) -> Int64? { (v as? NSNumber)?.int64Value ?? (v as? String).flatMap { Int64($0) } }
         return disks.filter { str($0["tran"]) == "usb" }.flatMap { disk in
-            ((disk["children"] as? [[String: Any]]) ?? [disk]).compactMap { p -> Drive? in
-                guard !str(p["fstype"]).isEmpty else { return nil }
+            ((disk["children"] as? [[String: Any]]) ?? [disk]).map { p in
                 let mount = str(p["mountpoint"])
                 return Drive(device: str(p["name"]), model: str(disk["model"]), label: str(p["label"]), format: str(p["fstype"]),
-                             uuid: str(p["uuid"]), size: num(p["size"]) ?? 0, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
+                             uuid: str(p["uuid"]), serial: str(disk["serial"]), size: num(p["size"]) ?? 0, free: mount.isEmpty ? nil : num(p["fsavail"]), mount: mount.isEmpty ? nil : mount)
             }
         }
     }
@@ -194,13 +196,16 @@ enum Backup {
     /// Erases the drive as ext4 (keeping its name when it fits ext4's 16 bytes), then mounts it and makes this Spark's
     /// folder, like `prepareScripts`. Root only. Refuses anything that isn't on a USB disk, whatever the app asked for.
     /// No reserved blocks: the drive holds only backups, so root needs no spare room on it. Linux reuses device names,
-    /// so it also refuses unless the device still has the UUID and size of the drive that was confirmed.
+    /// so it also refuses unless the device still has the UUID and size of the drive that was confirmed, on a disk with
+    /// the same serial (blank drives have no UUID).
     static func formatScript(_ d: Drive) -> String {
         let label = !d.label.isEmpty && d.label.utf8.count <= 16 ? d.label : "SparkBackup"
         return """
         set -e; DEV=\(SSH.quote(d.device))
         lsblk -sno TRAN "$DEV" | grep -qw usb || { echo "$DEV isn't a USB drive. Refusing to format it."; exit 1; }
+        k=$(lsblk -pno PKNAME "$DEV" | head -1)
         [ "$(lsblk -dno UUID "$DEV")" = \(SSH.quote(d.uuid)) ] && [ "$(lsblk -bdno SIZE "$DEV" | tr -d ' ')" = \(d.size) ] \
+          && [ "$(lsblk -dno SERIAL "${k:-$DEV}" | tr -d ' ')" = \(SSH.quote(d.serial.replacingOccurrences(of: " ", with: ""))) ] \
           || { echo "$DEV is no longer the drive you chose. Nothing was erased."; exit 1; }
         sync
         lsblk -rno MOUNTPOINT "$DEV" | grep -q . && umount "$DEV"

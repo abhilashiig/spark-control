@@ -964,11 +964,13 @@ check(TensorFold.deleteScript(q27).contains("hfrm 'models--z-lab--Qwen3.8-27B-DF
       "catalog deletes go through hfrm")
 
 // Backup: USB drives, folder list, and backup/restore jobs (fake Spark home with stub rsync, du, df and hostname)
-let lsblkJSON = #"{"blockdevices":[{"name":"/dev/nvme0n1","type":"disk","tran":"nvme","fstype":null,"label":null,"size":4000000000000,"fsavail":null,"mountpoint":null,"model":"Internal","children":[{"name":"/dev/nvme0n1p2","type":"part","tran":null,"fstype":"ext4","label":null,"size":3990000000000,"fsavail":"100","mountpoint":"/","model":null}]},{"name":"/dev/sda","type":"disk","tran":"usb","fstype":null,"label":null,"size":2000000000000,"fsavail":null,"mountpoint":null,"model":"Samsung T9  ","children":[{"name":"/dev/sda1","type":"part","tran":null,"fstype":"ext4","label":"Models","uuid":"1b2c-3d","size":"1999000000000","fsavail":"1500000000000","mountpoint":"/media/me/Models","model":null},{"name":"/dev/sda2","type":"part","tran":null,"fstype":"exfat","label":"","size":1000,"fsavail":null,"mountpoint":null,"model":null}]},{"name":"/dev/sdb","type":"disk","tran":"usb","fstype":"btrfs","label":null,"size":5,"fsavail":null,"mountpoint":null,"model":"Stick"}]}"#
+let lsblkJSON = #"{"blockdevices":[{"name":"/dev/nvme0n1","type":"disk","tran":"nvme","fstype":null,"label":null,"size":4000000000000,"fsavail":null,"mountpoint":null,"model":"Internal","children":[{"name":"/dev/nvme0n1p2","type":"part","tran":null,"fstype":"ext4","label":null,"size":3990000000000,"fsavail":"100","mountpoint":"/","model":null}]},{"name":"/dev/sda","type":"disk","tran":"usb","fstype":null,"label":null,"size":2000000000000,"fsavail":null,"mountpoint":null,"model":"Samsung T9  ","serial":"S6X1","children":[{"name":"/dev/sda1","type":"part","tran":null,"fstype":"ext4","label":"Models","uuid":"1b2c-3d","size":"1999000000000","fsavail":"1500000000000","mountpoint":"/media/me/Models","model":null},{"name":"/dev/sda2","type":"part","tran":null,"fstype":"exfat","label":"","size":1000,"fsavail":null,"mountpoint":null,"model":null}]},{"name":"/dev/sdb","type":"disk","tran":"usb","fstype":"btrfs","label":null,"size":5,"fsavail":null,"mountpoint":null,"model":"Stick"},{"name":"/dev/sdc","type":"disk","tran":"usb","fstype":null,"label":null,"size":9,"fsavail":null,"mountpoint":null,"model":"Blank"}]}"#
 let bkStatus = Backup.parse("HOST|spark1|1\nLSBLK|\(lsblkJSON)\nSTEP|backup-sda1|2/3|proj\nFOLDER|123|hf\nFOLDER||~/gone\nFOLDER|7|~/a|b\n"
     + "SAVED|/media/me/Models|spark1|huggingface-hub|1700000000|99|1|hf\nSAVED|/media/me/Models|old|proj||5||~/proj\nJOB|backup|sda1|running|  1,234  45%  110.25MB/s    0:01:23 (xfr#1, to-chk=1/3)\n")
 check(bkStatus.host == "spark1" && bkStatus.rsync && bkStatus.running, "backup status: host, rsync and a running job")
-check(bkStatus.drives.map(\.device) == ["/dev/sda1", "/dev/sda2", "/dev/sdb"], "only USB file systems are drives; an unpartitioned disk counts: \(bkStatus.drives)")
+check(bkStatus.drives.map(\.device) == ["/dev/sda1", "/dev/sda2", "/dev/sdb", "/dev/sdc"], "only USB disks are drives; an unpartitioned disk counts: \(bkStatus.drives)")
+check(!bkStatus.drives[3].linux && bkStatus.drives[3].formatName == "Not formatted" && bkStatus.drives[0].serial == "S6X1",
+      "a blank disk is listed so it can be formatted; partitions carry their disk's serial")
 check(bkStatus.drives[0].linux && bkStatus.drives[0].name == "Models" && bkStatus.drives[0].size == 1_999_000_000_000 && bkStatus.drives[0].free == 1_500_000_000_000
       && bkStatus.drives[0].mount == "/media/me/Models", "a mounted ext4 partition, sizes given as strings")
 check(!bkStatus.drives[1].linux && bkStatus.drives[1].formatName == "exFAT" && bkStatus.drives[1].name == "Samsung T9" && bkStatus.drives[1].free == nil,
@@ -993,16 +995,18 @@ check(Backup.formatScript(bkDrive).contains("grep -qw usb || {") && Backup.forma
 // Format refuses a device that isn't the confirmed drive any more (stub lsblk: USB, the UUID and size from $LS).
 let fmtBin = FileManager.default.temporaryDirectory.appending(path: "selfcheck-format-\(getpid())")
 try! FileManager.default.createDirectory(at: fmtBin, withIntermediateDirectories: true)
-for (n, body) in [("lsblk", #"case "$*" in *TRAN*) echo usb;; *UUID*) echo "${LS%% *}";; *SIZE*) echo " ${LS#* }";; esac"#),
+for (n, body) in [("lsblk", #"case "$*" in *TRAN*) echo usb;; *UUID*) echo "${LS%% *}";; *SIZE*) echo " ${LS#* }";; *PKNAME*) echo /dev/sda;; *SERIAL*) echo "$SERIAL";; esac"#),
                   ("mkfs.ext4", #"echo erased > "$OUT""#), ("sync", "true"), ("umount", "true")] {
     try! "#!/bin/bash\n\(body)\n".write(to: fmtBin.appending(path: n), atomically: true, encoding: .utf8)
     try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fmtBin.appending(path: n).path)
 }
 let fmtOut = fmtBin.appending(path: "out").path
-let swapped = bash(Backup.formatScript(bkDrive), env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "9999-new 1999000000000", "OUT": fmtOut])
+let swapped = bash(Backup.formatScript(bkDrive), env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "9999-new 1999000000000", "SERIAL": "S6X1", "OUT": fmtOut])
+let otherDisk = bash(Backup.formatScript(bkDrive), env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "1b2c-3d 1999000000000", "SERIAL": "OTHER", "OUT": fmtOut])
+check(otherDisk.0 != 0 && !FileManager.default.fileExists(atPath: fmtOut), "the same UUID and size on another disk isn't erased")
 check(swapped.0 != 0 && swapped.1.contains("no longer the drive you chose") && !FileManager.default.fileExists(atPath: fmtOut),
       "a different drive under the same name isn't erased: \(swapped.1)")
-_ = bash(Backup.formatScript(bkDrive) + "\nexit 0", env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "1b2c-3d 1999000000000", "OUT": fmtOut])
+_ = bash(Backup.formatScript(bkDrive) + "\nexit 0", env: ["PATH": fmtBin.path + ":/usr/bin:/bin", "LS": "1b2c-3d 1999000000000", "SERIAL": "S6X1", "OUT": fmtOut])
 check(FileManager.default.fileExists(atPath: fmtOut), "the confirmed drive is formatted")
 try? FileManager.default.removeItem(at: fmtBin)
 // The real path: the job resolves links, and macOS's temporary folder is under one (/var → /private/var).

@@ -268,7 +268,8 @@ struct BackupView: View {
 
     private func driveRow(_ d: Backup.Drive) -> some View {
         var facts = [d.formatName, d.size.formatted(.byteCount(style: .file))]
-        if !d.linux { facts.append("Needs a Linux format such as ext4") }
+        if d.format.isEmpty {}
+        else if !d.linux { facts.append("Needs a Linux format such as ext4") }
         else if let free = d.free { facts.append("\(free.formatted(.byteCount(style: .file))) free") }
         else { facts.append("Not mounted") }
         let chosen = d.id == drive?.id

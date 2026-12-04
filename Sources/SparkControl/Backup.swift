@@ -343,4 +343,197 @@ enum Backup {
     static func removeScript(_ source: String) -> String {
         prelude + "{ grep -vxF -- \(SSH.quote(source)) \"$F\" || true; } > \"$F.tmp\" && mv \"$F.tmp\" \"$F\""
     }
+
+    // MARK: Browse
+
+    struct Entry: Identifiable, Hashable {
+        enum Kind: String { case dir, file, link, other }
+        var name: String
+        var kind: Kind
+        /// Size in bytes: file size for regular files, or the target's size for a link to a file inside `SparkBackups`.
+        var bytes: Int64?
+        var modified: Date?
+        /// Raw link target (`readlink`), for `.link` entries.
+        var target: String?
+        /// True when opening this entry navigates into a folder inside `SparkBackups`.
+        var navigable = false
+        var broken = false
+        var outside = false
+        /// Immediate child count for directories, capped at 1001 ("1,000+").
+        var items: Int?
+        var id: String { name }
+        var isHidden: Bool { name.hasPrefix(".") }
+    }
+
+    struct Listing: Equatable {
+        var path: String
+        /// True when the drive is mounted but `SparkBackups` hasn't been created yet.
+        var missing = false
+        var entries: [Entry] = []
+        /// Total entries in the folder before capping.
+        var total = 0
+        var error: String?
+    }
+
+    static func backupPath(mount: String, path: [String] = []) -> String {
+        let base = mount == "/" ? "" : (mount.hasSuffix("/") ? String(mount.dropLast()) : mount)
+        return ([base, root] + path).joined(separator: "/")
+    }
+
+    /// Friendly label for a Hugging Face cache repo folder (`models--Org--Name` → `Model: Org/Name`).
+    static func hfRepoLabel(_ folderName: String) -> String? {
+        for (prefix, kind) in [("models--", "Model"), ("datasets--", "Dataset"), ("spaces--", "Space")] {
+            if folderName.hasPrefix(prefix) {
+                let rest = folderName.dropFirst(prefix.count)
+                guard !rest.isEmpty else { return nil }
+                return "\(kind): " + rest.replacingOccurrences(of: "--", with: "/")
+            }
+        }
+        return nil
+    }
+
+    /// Lists one folder inside `<mount>/SparkBackups`, staying strictly inside `SparkBackups` even across symlinks.
+    static func listScript(mount: String, path: [String] = []) -> String {
+        let args = ([mount, root] + path).map(SSH.quote).joined(separator: " ")
+        return "python3 - \(args) <<'SPARK_BACKUP_LIST'\n" + listPython + "\nSPARK_BACKUP_LIST\n"
+    }
+
+    private static let listPython = #"""
+    import json, os, stat, sys
+
+    mount, root_name, *parts = sys.argv[1:]
+    def clean(s): return s.encode("utf-8", "replace").decode("utf-8")
+    def emit(obj): print("LIST|" + json.dumps(obj, ensure_ascii=True))
+    def fail(msg):
+        emit({"error": msg})
+        sys.exit(0)
+
+    if not mount or not os.path.isdir(mount):
+        fail("The drive isn't mounted.")
+    for p in parts:
+        if not p or p in (".", "..") or "/" in p or "\0" in p:
+            fail("Invalid folder path.")
+
+    root = os.path.join(mount, root_name)
+    if os.path.islink(root):
+        fail(f"{root_name} on the drive is a link.")
+    if not os.path.exists(root):
+        if not parts:
+            emit({"path": clean(root), "missing": True, "entries": [], "total": 0})
+            sys.exit(0)
+        fail("That folder isn't on the drive.")
+    if not os.path.isdir(root):
+        fail(f"{root_name} on the drive isn't a folder.")
+
+    real_root = os.path.realpath(root)
+    target = os.path.join(root, *parts) if parts else root
+    real_target = os.path.realpath(target)
+    if real_target != real_root and not real_target.startswith(real_root + os.sep):
+        fail("That link points outside the backup folder.")
+    if not os.path.exists(target):
+        fail("That folder isn't on the drive any more.")
+    if not os.path.isdir(target):
+        fail("That item isn't a folder.")
+
+    try:
+        it = list(os.scandir(target))
+    except PermissionError:
+        fail("Permission denied reading this folder.")
+    except OSError as e:
+        fail(str(e))
+
+    rows = []
+    for e in it:
+        raw = e.name
+        name = clean(raw)
+        ok_name = (name == raw) and ("/" not in raw) and ("\0" not in raw)
+        try:
+            ls = e.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        m = ls.st_mode
+        mtime = int(ls.st_mtime)
+        if stat.S_ISLNK(m):
+            try: link_target = clean(os.readlink(e.path))
+            except OSError: link_target = None
+            size = None
+            nav = False
+            broken = False
+            outside = False
+            try:
+                rp = os.path.realpath(e.path)
+                if rp == real_root or rp.startswith(real_root + os.sep):
+                    ts = os.stat(e.path)
+                    if stat.S_ISDIR(ts.st_mode):
+                        nav = ok_name
+                    elif stat.S_ISREG(ts.st_mode):
+                        size = ts.st_size
+                else:
+                    outside = True
+            except FileNotFoundError:
+                broken = True
+            except OSError:
+                pass
+            rows.append({"name": name, "kind": "link", "bytes": size, "mtime": mtime,
+                         "target": link_target, "nav": nav, "broken": broken, "outside": outside})
+        elif stat.S_ISDIR(m):
+            rows.append({"name": name, "kind": "dir", "bytes": None, "mtime": mtime,
+                         "nav": ok_name, "_path": e.path})
+        elif stat.S_ISREG(m):
+            rows.append({"name": name, "kind": "file", "bytes": ls.st_size, "mtime": mtime})
+        else:
+            rows.append({"name": name, "kind": "other", "bytes": None, "mtime": mtime})
+
+    rows.sort(key=lambda r: (r["name"].startswith("."), not r.get("nav"), r["name"].lower()))
+    total = len(rows)
+    capped = rows[:500]
+    dir_rows = [r for r in capped if r["kind"] == "dir"]
+    if len(dir_rows) <= 100:
+        for r in dir_rows:
+            try:
+                n = 0
+                with os.scandir(r["_path"]) as sub:
+                    for _ in sub:
+                        n += 1
+                        if n > 1000:
+                            break
+                r["items"] = n
+            except OSError:
+                pass
+    for r in capped:
+        r.pop("_path", None)
+
+    emit({"path": clean(target), "missing": False, "entries": capped, "total": total})
+    """#
+
+    static func parseListing(_ output: String, fallbackPath: String, exitCode: Int32 = 0) -> Listing {
+        guard let line = output.split(separator: "\n").last(where: { $0.hasPrefix("LIST|") }),
+              let data = String(line.dropFirst("LIST|".count)).data(using: .utf8),
+              let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            let msg = output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").last.map(String.init)
+            return Listing(path: fallbackPath, error: msg?.isEmpty == false ? msg : (exitCode == 0 ? "Couldn't read the folder." : "Couldn't read the folder (exit \(exitCode))."))
+        }
+        if let err = top["error"] as? String {
+            return Listing(path: (top["path"] as? String) ?? fallbackPath, error: err)
+        }
+        let path = (top["path"] as? String) ?? fallbackPath
+        let missing = (top["missing"] as? Bool) ?? false
+        let total = (top["total"] as? NSNumber)?.intValue ?? 0
+        let rawEntries = (top["entries"] as? [[String: Any]]) ?? []
+        let entries: [Entry] = rawEntries.compactMap { row in
+            guard let name = row["name"] as? String,
+                  let kindRaw = row["kind"] as? String,
+                  let kind = Entry.Kind(rawValue: kindRaw) else { return nil }
+            let bytes = (row["bytes"] as? NSNumber)?.int64Value
+            let modified = (row["mtime"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
+            let target = row["target"] as? String
+            let nav = (row["nav"] as? Bool) ?? false
+            let broken = (row["broken"] as? Bool) ?? false
+            let outside = (row["outside"] as? Bool) ?? false
+            let items = (row["items"] as? NSNumber)?.intValue
+            return Entry(name: name, kind: kind, bytes: bytes, modified: modified, target: target,
+                         navigable: nav, broken: broken, outside: outside, items: items)
+        }
+        return Listing(path: path, missing: missing, entries: entries, total: total)
+    }
 }

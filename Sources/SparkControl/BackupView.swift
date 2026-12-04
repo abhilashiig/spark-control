@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 // MARK: Actions
 
@@ -88,6 +89,14 @@ extension AppState {
         _ = await tfRun(Backup.removeScript(source), timeout: 30)
         await backupRefresh()
     }
+
+    func backupList(mount: String, path: [String] = []) async -> Backup.Listing {
+        let fallback = Backup.backupPath(mount: mount, path: path)
+        guard let res = await tfRun(Backup.listScript(mount: mount, path: path), timeout: 30) else {
+            return Backup.Listing(path: fallback, error: "The Spark is unreachable.")
+        }
+        return Backup.parseListing(res.output, fallbackPath: fallback, exitCode: res.code)
+    }
 }
 
 // MARK: Page
@@ -101,6 +110,14 @@ struct BackupView: View {
     @State private var restoring: Backup.Saved?
     @State private var adding = false
     @State private var formatting: Backup.Drive?
+    @State private var browsing: BrowseTarget?
+
+    private struct BrowseTarget: Identifiable {
+        let id = UUID()
+        var drive: Backup.Drive
+        var mount: String
+        var initialPath: [String]
+    }
 
     private struct SudoAsk: Identifiable {
         let id = UUID()
@@ -155,7 +172,18 @@ struct BackupView: View {
             if let drive {
                 let saved = savedOn(drive)
                 Section("Backups on \(drive.name)") {
-                    if saved.isEmpty { Text("No backups yet.").foregroundStyle(.secondary) }
+                    if saved.isEmpty {
+                        HStack {
+                            Text("No backups yet.").foregroundStyle(.secondary)
+                            Spacer()
+                            if let mount = drive.mount {
+                                Button("Browse…") {
+                                    browsing = BrowseTarget(drive: drive, mount: mount, initialPath: [])
+                                }
+                                .disabled(state.route == nil)
+                            }
+                        }
+                    }
                     ForEach(saved) { savedRow($0) }
                 }
             }
@@ -185,6 +213,9 @@ struct BackupView: View {
             SudoPasswordSheet(title: a.title, button: a.button, target: state.sshTarget ?? "", error: a.error, run: a.run)
         }
         .sheet(isPresented: $adding) { AddBackupFolderSheet() }
+        .sheet(item: $browsing) { target in
+            BackupBrowserSheet(drive: target.drive, mount: target.mount, initialPath: target.initialPath)
+        }
         .confirmationDialog("Erase \(formatting?.name ?? "")?", isPresented: Binding { formatting != nil } set: { if !$0 { formatting = nil } },
                             presenting: formatting) { d in
             Button("Erase and Format", role: .destructive) {
@@ -341,8 +372,19 @@ struct BackupView: View {
                 Text(Backup.display(s.source)).font(s.source == Backup.hf ? .body : .body.monospaced())
                     .lineLimit(1).truncationMode(.middle)
                 Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(Backup.root)/\(s.host)/\(s.name)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
             Spacer()
+            if let drive {
+                Button("Browse…") {
+                    browsing = BrowseTarget(drive: drive, mount: s.mount, initialPath: [s.host, s.name])
+                }
+                .disabled(state.route == nil)
+            }
             Button("Restore…") { restoring = s }.disabled(cantCopy)
         }
         .padding(.vertical, 2)
@@ -416,6 +458,313 @@ private struct AddBackupFolderSheet: View {
             error = await state.backupAdd(path)
             working = false
             if error == nil { dismiss() }
+        }
+    }
+}
+
+private struct BackupBrowserSheet: View {
+    @Environment(AppState.self) private var state
+    @Environment(\.dismiss) private var dismiss
+
+    let drive: Backup.Drive
+    let mount: String
+
+    @State private var path: [String]
+    @State private var listing: Backup.Listing?
+    @State private var loading = true
+    @State private var retry = 0
+
+    private struct LoadKey: Equatable {
+        var path: [String]
+        var retry: Int
+    }
+
+    init(drive: Backup.Drive, mount: String, initialPath: [String]) {
+        self.drive = drive
+        self.mount = mount
+        _path = State(initialValue: initialPath)
+    }
+
+    private var currentPath: String { Backup.backupPath(mount: mount, path: path) }
+    private var status: Backup.Status? { state.backup }
+
+    private var currentSaved: Backup.Saved? {
+        guard path.count >= 2 else { return nil }
+        return status?.saved.first { $0.mount == mount && $0.host == path[0] && $0.name == path[1] }
+    }
+
+    private var entries: [Backup.Entry] {
+        (listing?.entries ?? []).sorted { a, b in
+            if a.isHidden != b.isHidden { return !a.isHidden }
+            if a.navigable != b.navigable { return a.navigable }
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Image(systemName: "externaldrive").foregroundStyle(.secondary)
+                Text(drive.name).font(.headline).lineLimit(1)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            breadcrumbs
+            content
+            if let listing, listing.error == nil, !listing.missing {
+                Text(listing.total > listing.entries.count
+                     ? "Showing first \(listing.entries.count) of \(listing.total) items"
+                     : "\(entries.count) \(entries.count == 1 ? "item" : "items")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .frame(width: 660, height: 480)
+        .background(Color.pageBackground)
+        .task(id: LoadKey(path: path, retry: retry)) {
+            await load()
+        }
+    }
+
+    private var breadcrumbs: some View {
+        HStack(spacing: 6) {
+            Button {
+                if !path.isEmpty { path.removeLast() }
+            } label: {
+                Image(systemName: "chevron.left")
+            }
+            .buttonStyle(.borderless)
+            .disabled(path.isEmpty)
+            .keyboardShortcut(.upArrow, modifiers: .command)
+            .help("Up one folder (⌘↑)")
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        crumbButton(Backup.root, active: path.isEmpty) { path = [] }
+                            .id(-1)
+                        ForEach(Array(path.enumerated()), id: \.offset) { idx, part in
+                            Image(systemName: "chevron.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                            crumbButton(part, active: idx == path.count - 1) {
+                                path = Array(path.prefix(idx + 1))
+                            }
+                            .id(idx)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .onChange(of: path, initial: true) {
+                    proxy.scrollTo(path.isEmpty ? -1 : path.count - 1, anchor: .trailing)
+                }
+            }
+
+            CopyButton(text: currentPath)
+                .help("Copy \(currentPath)")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.well, in: RoundedRectangle(cornerRadius: .corner(7), style: .continuous))
+    }
+
+    private func crumbButton(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .semibold : .regular, design: .monospaced))
+                .foregroundStyle(active ? Color.text : Color.text2)
+                .lineLimit(1)
+        }
+        .buttonStyle(.borderless)
+        .disabled(active)
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        Group {
+            if loading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let error = listing?.error {
+                VStack(spacing: 10) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 8) {
+                        if !path.isEmpty { Button("Go to \(Backup.root)") { path = [] } }
+                        Button("Retry") { retry += 1 }
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if listing?.missing == true {
+                Text("No \(Backup.root) folder on \(drive.name) yet.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if entries.isEmpty {
+                Text("This folder is empty.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(entries) { entry in
+                            BrowseRow(
+                                entry: entry,
+                                subtitle: annotation(for: entry),
+                                subtitleWarning: entry.broken,
+                                sizeText: sizeLabel(for: entry),
+                                fullPath: currentPath + "/" + entry.name,
+                                onOpen: {
+                                    guard entry.navigable else { return }
+                                    path.append(entry.name)
+                                }
+                            )
+                            if entry.id != entries.last?.id {
+                                Hairline()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: .corner(10), style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: .corner(10), style: .continuous).strokeBorder(Color.cardBorder))
+    }
+
+    private func savedMatch(for entry: Backup.Entry) -> Backup.Saved? {
+        guard path.count == 1 else { return nil }
+        return status?.saved.first { $0.mount == mount && $0.host == path[0] && $0.name == entry.name }
+    }
+
+    private func sizeLabel(for entry: Backup.Entry) -> String {
+        if let bytes = entry.kind == .dir ? savedMatch(for: entry)?.bytes : entry.bytes {
+            return bytes.formatted(.byteCount(style: .file))
+        }
+        if entry.kind == .dir, let n = entry.items {
+            if n == 0 { return "Empty" }
+            if n > 1000 { return "1,000+ items" }
+            return "\(n) \(n == 1 ? "item" : "items")"
+        }
+        return "—"
+    }
+
+    private func annotation(for entry: Backup.Entry) -> String? {
+        if entry.kind == .link {
+            let arrow = entry.target.map { "→ \($0)" } ?? "Symbolic link"
+            if entry.broken { return "\(arrow) · Missing target" }
+            if entry.outside { return "\(arrow) · Outside backup folder" }
+            return arrow
+        }
+        if path.isEmpty, entry.kind == .dir {
+            let n = (status?.saved ?? []).filter { $0.mount == mount && $0.host == entry.name }.count
+            var parts: [String] = []
+            if entry.name == status?.host { parts.append("This Spark") }
+            if n > 0 { parts.append("\(n) \(n == 1 ? "backup" : "backups")") }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
+        if path.count == 1 {
+            if let s = savedMatch(for: entry) {
+                let when = s.time.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "Unfinished"
+                return "\(Backup.display(s.source)) · \(when)"
+            }
+            if entry.name == ".spark-control" { return "Backup manifest" }
+        }
+        if path.count == 2, currentSaved?.source == Backup.hf, entry.kind == .dir || entry.navigable {
+            return Backup.hfRepoLabel(entry.name)
+        }
+        return nil
+    }
+
+    private func load() async {
+        loading = true
+        listing = nil
+        let res = await state.backupList(mount: mount, path: path)
+        guard !Task.isCancelled else { return }
+        listing = res
+        loading = false
+    }
+}
+
+private struct BrowseRow: View {
+    let entry: Backup.Entry
+    let subtitle: String?
+    let subtitleWarning: Bool
+    let sizeText: String
+    let fullPath: String
+    let onOpen: () -> Void
+
+    @State private var hovering = false
+
+    private var iconName: String {
+        switch entry.kind {
+        case .dir: "folder.fill"
+        case .file: "doc"
+        case .link: entry.navigable ? "folder" : "link"
+        case .other: "questionmark.square"
+        }
+    }
+
+    private var iconColor: Color {
+        if entry.broken { return .orange }
+        return entry.navigable ? Color.link : Color.text2
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .foregroundStyle(iconColor)
+                .frame(width: 18)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.name)
+                    .font(.system(size: 12.5, design: .monospaced))
+                    .foregroundStyle(entry.isHidden ? Color.text2 : Color.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(subtitleWarning ? Color.orange : Color.text2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Text(sizeText)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(Color.text2)
+                .lineLimit(1)
+
+            if let modified = entry.modified {
+                Text(modified.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption)
+                    .foregroundStyle(Color.text2)
+                    .lineLimit(1)
+                    .frame(minWidth: 124, alignment: .trailing)
+            }
+
+            Image(systemName: "chevron.right")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.tertiary)
+                .opacity(entry.navigable ? 1 : 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(hovering && entry.navigable ? Color.overlay(0.05) : Color.clear)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .onTapGesture { if entry.navigable { onOpen() } }
+        .contextMenu {
+            if entry.navigable { Button("Open", action: onOpen) }
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(fullPath, forType: .string)
+            }
         }
     }
 }

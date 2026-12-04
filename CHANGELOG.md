@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- Backup: each saved backup now shows its path inside `SparkBackups` on the drive, and you can browse the drive's `SparkBackups` folder to inspect backed-up files, symlinks, and Hugging Face repos.
+
 ## [1.17.1] - 2026-12-04
 
 ### Added

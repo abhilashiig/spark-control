@@ -998,7 +998,8 @@ let bkSaved = Backup.Saved(mount: "/m", host: "h", name: "proj", source: "~/proj
 for (name, s) in [("backup status", Backup.statusScript), ("backup prepare", Backup.prepareScripts("/dev/sda1").user), ("backup prepare root", Backup.prepareScripts("/dev/sda1").root),
                   ("backup eject", Backup.ejectScripts("/dev/sda1").user), ("backup eject root", Backup.ejectScripts("/dev/sda1").root),
                   ("backup format", Backup.formatScript(bkDrive)), ("backup add", Backup.addScript("~/it's $x")), ("backup remove", Backup.removeScript("~/x")),
-                  ("backup run", Backup.backupScript(bkDrive, sources: ["hf", "~/a b"])), ("restore", Backup.restoreScript(bkSaved, merge: .replace))] {
+                  ("backup run", Backup.backupScript(bkDrive, sources: ["hf", "~/a b"])), ("restore", Backup.restoreScript(bkSaved, merge: .replace)),
+                  ("backup list", Backup.listScript(mount: "/media/me/Models", path: ["spark1", "a'b $x"]))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
@@ -1104,6 +1105,76 @@ let folderList = bkHome.appending(path: ".local/share/spark-control/backup-folde
 try! "~/a\n~/b\n".write(to: folderList, atomically: true, encoding: .utf8)
 _ = bash(Backup.removeScript("~/a"), env: bkEnv)
 check((try? String(contentsOf: folderList, encoding: .utf8)) == "~/b\n", "remove takes only that folder off the list")
+
+// Backup folder browser: path helpers, real listing, symlinks, weird names, and traversal blocks.
+check(Backup.backupPath(mount: "/mnt/ssd", path: ["spark1", "proj"]) == "/mnt/ssd/SparkBackups/spark1/proj"
+      && Backup.backupPath(mount: "/mnt/ssd/") == "/mnt/ssd/SparkBackups"
+      && Backup.backupPath(mount: "/") == "/SparkBackups", "backup paths join cleanly")
+check(Backup.hfRepoLabel("models--Qwen--Qwen4-35B-A3B-FP8") == "Model: Qwen/Qwen4-35B-A3B-FP8"
+      && Backup.hfRepoLabel("datasets--org--data") == "Dataset: org/data"
+      && Backup.hfRepoLabel("spaces--org--app") == "Space: org/app"
+      && Backup.hfRepoLabel("blobs") == nil && Backup.hfRepoLabel("models--") == nil, "HF repo labels decode cache folders")
+
+// Fresh drive with no SparkBackups yet reports missing = true rather than an error.
+let emptyDrive = bkHome.appending(path: "empty-drive")
+try! FileManager.default.createDirectory(at: emptyDrive, withIntermediateDirectories: true)
+let missingRes = bash(Backup.listScript(mount: emptyDrive.path), env: bkEnv)
+let missingList = Backup.parseListing(missingRes.1, fallbackPath: Backup.backupPath(mount: emptyDrive.path), exitCode: missingRes.0)
+check(missingList.error == nil && missingList.missing && missingList.entries.isEmpty, "missing SparkBackups folder is reported cleanly: \(missingList)")
+
+// SparkBackups being a symlink is refused.
+let linkDrive = bkHome.appending(path: "link-drive")
+try! FileManager.default.createDirectory(at: linkDrive, withIntermediateDirectories: true)
+try! FileManager.default.createSymbolicLink(atPath: linkDrive.appending(path: "SparkBackups").path, withDestinationPath: "/tmp")
+let linkRootRes = bash(Backup.listScript(mount: linkDrive.path), env: bkEnv)
+check(Backup.parseListing(linkRootRes.1, fallbackPath: "", exitCode: linkRootRes.0).error?.contains("is a link") == true,
+      "SparkBackups as a symlink is refused: \(linkRootRes.1)")
+
+// Populated backup tree with HF model structure, weird filenames, internal symlinks, broken symlink, and escaping symlink.
+let hubDir = bkHome.appending(path: "drive/SparkBackups/spark1/huggingface-hub")
+let modelDir = hubDir.appending(path: "models--Qwen--Qwen4-35B-A3B-FP8")
+for d in ["blobs", "snapshots/rev1", "refs"] {
+    try! FileManager.default.createDirectory(at: modelDir.appending(path: d), withIntermediateDirectories: true)
+}
+try! Data(repeating: 65, count: 42).write(to: modelDir.appending(path: "blobs/abc123"))
+try! FileManager.default.createSymbolicLink(atPath: modelDir.appending(path: "snapshots/rev1/config.json").path, withDestinationPath: "../../blobs/abc123")
+try! FileManager.default.createSymbolicLink(atPath: modelDir.appending(path: "snapshots/rev1/missing.bin").path, withDestinationPath: "../../blobs/nope")
+try! FileManager.default.createSymbolicLink(atPath: modelDir.appending(path: "snapshots/rev1/escape.txt").path, withDestinationPath: "/etc/hosts")
+try! FileManager.default.createSymbolicLink(atPath: hubDir.appending(path: "models--Old--Alias").path, withDestinationPath: "models--Qwen--Qwen4-35B-A3B-FP8")
+try! FileManager.default.createSymbolicLink(atPath: hubDir.appending(path: "escape-dir").path, withDestinationPath: "/tmp")
+try! Data(repeating: 66, count: 7).write(to: hubDir.appending(path: "-weird 'name' | $x.txt"))
+
+let hostRes = bash(Backup.listScript(mount: bkMounted.mount!, path: ["spark1"]), env: bkEnv)
+let hostList = Backup.parseListing(hostRes.1, fallbackPath: "", exitCode: hostRes.0)
+check(hostList.error == nil && !hostList.missing
+      && hostList.entries.contains { $0.name == ".spark-control" && $0.isHidden && $0.kind == .file }
+      && hostList.entries.contains { $0.name == "huggingface-hub" && $0.kind == .dir && $0.navigable },
+      "host folder lists backups and manifest: \(hostList)")
+
+let hubRes = bash(Backup.listScript(mount: bkMounted.mount!, path: ["spark1", "huggingface-hub"]), env: bkEnv)
+let hubList = Backup.parseListing(hubRes.1, fallbackPath: "", exitCode: hubRes.0)
+let byName = Dictionary(uniqueKeysWithValues: hubList.entries.map { ($0.name, $0) })
+check(byName["models--Qwen--Qwen4-35B-A3B-FP8"]?.kind == .dir && byName["models--Qwen--Qwen4-35B-A3B-FP8"]?.items == 3
+      && byName["models--Old--Alias"]?.kind == .link && byName["models--Old--Alias"]?.navigable == true
+      && byName["escape-dir"]?.kind == .link && byName["escape-dir"]?.outside == true && byName["escape-dir"]?.navigable == false
+      && byName["-weird 'name' | $x.txt"]?.bytes == 7,
+      "hub listing classifies dirs, internal dir symlinks, external symlinks and weird filenames: \(hubList)")
+
+let snapRes = bash(Backup.listScript(mount: bkMounted.mount!, path: ["spark1", "huggingface-hub", "models--Qwen--Qwen4-35B-A3B-FP8", "snapshots", "rev1"]), env: bkEnv)
+let snapList = Backup.parseListing(snapRes.1, fallbackPath: "", exitCode: snapRes.0)
+let snapByName = Dictionary(uniqueKeysWithValues: snapList.entries.map { ($0.name, $0) })
+check(snapByName["config.json"]?.kind == .link && snapByName["config.json"]?.bytes == 42 && snapByName["config.json"]?.target == "../../blobs/abc123"
+      && snapByName["missing.bin"]?.broken == true && snapByName["missing.bin"]?.bytes == nil
+      && snapByName["escape.txt"]?.outside == true && snapByName["escape.txt"]?.bytes == nil,
+      "snapshot symlinks show resolved size inside SparkBackups, flag broken links, and refuse external stats: \(snapList)")
+
+// Path traversal and escaping directory symlinks cannot be opened.
+for badPath in [[".."], ["spark1", "../.."], ["spark1", "huggingface-hub", "escape-dir"], ["spark1/proj"]] {
+    let r = bash(Backup.listScript(mount: bkMounted.mount!, path: badPath), env: bkEnv)
+    let l = Backup.parseListing(r.1, fallbackPath: "", exitCode: r.0)
+    check(l.error != nil && l.entries.isEmpty, "blocked path \(badPath): \(l)")
+}
+
 try? FileManager.default.removeItem(at: bkHome)
 
 let searchHTML = """

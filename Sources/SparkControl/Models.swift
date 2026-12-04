@@ -131,10 +131,12 @@ struct Recipe: Codable, Identifiable, Hashable {
 
     /// Effort names the model's chat template accepts, lowest first; nil = it only switches thinking on or off.
     /// Qwen3.8's template (and Arete's, a fine-tune of it) raises on any other name and defaults to xhigh;
+    /// Qwen4's encoder accepts low, high (default), xhigh and off (disabled via enable_thinking);
     /// Inkling's maps every standard name to its 0–0.99 scale (none = 0, max = xhigh = 0.99, so max is left out).
     var effortLevels: [String]? {
         if ids.contains("gpt-oss") { return ["low", "medium", "high"] }
         if ids.contains(#/qwen3\.8|arete/#) { return ["low", "medium", "xhigh"] }
+        if ids.contains("qwen4") { return ["low", "high", "xhigh"] }
         if ids.contains("inkling") { return ["none", "minimal", "low", "medium", "high", "xhigh"] }
         return nil
     }
@@ -148,13 +150,13 @@ struct Recipe: Codable, Identifiable, Hashable {
 
     // ponytail: name heuristics for common Spark models; the toggles on the model's page override them.
     var hasReasoning: Bool {
-        reasoning ?? (effortLevels != nil || startCommand.contains("--reasoning-parser") || ids.contains(#/qwen3|nemotron|deepseek|gpt-oss|gemma-?\s?4|glm|kimi|think|laguna|inkling/#))
+        reasoning ?? (effortLevels != nil || startCommand.contains("--reasoning-parser") || ids.contains(#/qwen[34]|nemotron|deepseek|gpt-oss|gemma-?\s?4|glm|kimi|think|laguna|inkling/#))
     }
     /// TensorFold serves images only with --vision, so its start command decides; elsewhere the toggle,
     /// else families that ship a vision encoder.
     var takesImages: Bool {
         tensorfold != nil ? startCommand.contains(" --vision")
-            : images ?? ids.contains(#/qwen3\.[6-9]|gemma-?\s?4|[-\s]vl\b|vision|inkling/#)
+            : images ?? ids.contains(#/qwen3\.[6-9]|qwen4|gemma-?\s?4|[-\s]vl\b|vision|inkling/#)
     }
 
     /// Serves /v1/embeddings, not chat: kept out of chat model lists, offered for codebase indexing.
@@ -392,7 +394,7 @@ struct Chat: Codable, Identifiable {
     var system = ""
     var messages: [ChatMessage] = []
     var updated = Date()
-    /// A `ThinkingEffort` raw value; nil is High. A string, so an unknown value can't fail decoding every chat.
+    /// A standard effort name ("none", "low", "high", "xhigh"…; legacy "off" = "none"); nil uses the model's default.
     var effort: String?
 
     init(id: UUID = UUID(), title: String = "New Chat", model: String = "", profile: UUID? = nil,

@@ -53,6 +53,7 @@ func think(_ r: Recipe, _ b: [String: Any]) -> [String: Any] {
 }
 func kw(_ b: [String: Any]) -> Bool? { (b["chat_template_kwargs"] as? [String: Any])?["enable_thinking"] as? Bool }
 let q38 = Recipe(name: "Qwen3.8 Flash", startCommand: "", stopCommand: "")
+let q4 = Recipe(name: "Qwen4 35B-A3B", startCommand: "", stopCommand: "")
 let onOff36 = Recipe(name: "Qwen3.6 35B", startCommand: "", stopCommand: "")
 let oss = Recipe(name: "gpt-oss-120b", startCommand: "", stopCommand: "")
 let ink = Recipe(name: "Inkling 2 Mini", startCommand: "", stopCommand: "")
@@ -66,6 +67,18 @@ check(think(q38, ["reasoning_effort": "high"])["reasoning_effort"] as? String ==
       && kw(think(q38, ["reasoning_effort": "low"])) == nil, "Qwen3.8: levels mapped to low/medium/xhigh, kwargs left alone")
 let q38Own = think(q38, ["reasoning_effort": "high", "chat_template_kwargs": ["enable_thinking": false]])
 check(kw(q38Own) == false && q38Own["reasoning_effort"] as? String == "xhigh", "client's enable_thinking wins, effort still made valid")
+// Qwen4: low/high/xhigh, off through enable_thinking
+let q4Off = think(q4, ["reasoning_effort": "none"])
+var q4Low = q4; q4Low.effort = "low"
+let q4ClientOff = think(q4Low, ["chat_template_kwargs": ["enable_thinking": false]])
+check(q4.thinkingChoices == ["none", "low", "high", "xhigh"] && q4.hasReasoning && q4.takesImages
+      && q4Off["reasoning_effort"] == nil && kw(q4Off) == false
+      && q4ClientOff["reasoning_effort"] == nil && kw(q4ClientOff) == false
+      && think(q4, ["reasoning_effort": "minimal"])["reasoning_effort"] as? String == "low"
+      && think(q4, ["reasoning_effort": "medium"])["reasoning_effort"] as? String == "high"
+      && think(q4, ["reasoning_effort": "high"])["reasoning_effort"] as? String == "high"
+      && think(q4, ["reasoning_effort": "max"])["reasoning_effort"] as? String == "xhigh",
+      "Qwen4: levels mapped to low/high/xhigh, off via enable_thinking without conflicting default effort, reasoning + vision detected")
 // On/off models
 let q36Off = think(onOff36, ["reasoning_effort": "minimal"]), q36On = think(onOff36, ["reasoning": ["effort": "high"], "chat_template_kwargs": ["foo": 1]])
 check(kw(q36Off) == false && q36Off["reasoning_effort"] == nil && kw(q36On) == true
@@ -440,6 +453,21 @@ check(viStart.contains(vi.image! + " thinkingmachines/Inkling-2-Mini") && !viSta
       && VLLM.downloadScript(vi).contains("docker pull " + vi.image!) && VLLM.deleteScript(vi).contains("docker rmi " + vi.image!)
       && VLLM.statusLines.contains("IMG='" + vi.image! + "' m 'vllm-inkling-2-mini'") && !VLLM.downloadScript(vg).contains("docker pull"),
       "Inkling runs, downloads and deletes with its own image; other models use the shared one")
+let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4, port: 18305, name: "qwen4-35b-a3b")
+check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041fcd017a5608bd83bb65388757919d029c")
+      && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")
+      && vq4Start.contains("--trust-remote-code --disable-flashinfer-autotune --kv-cache-dtype nvfp4 --attention-config.indexer_kv_dtype fp8")
+      && vq4Start.contains(#"'{"method":"mtp","index_share_for_mtp_iteration":true,"num_speculative_tokens":3}'"#)
+      && VLLM.drafts(of: vq4Start) == 3 && VLLM.context(of: vq4Start) == 262_144
+      && VLLM.contextOptions(vq4) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
+      && VLLM.downloadScript(vq4).contains("docker pull " + vq4.image!) && VLLM.deleteScript(vq4).contains("docker rmi " + vq4.image!)
+      && VLLM.statusLines.contains("IMG='" + vq4.image! + "' m 'vllm-qwen4-35b-a3b'"),
+      "Qwen4 35B-A3B runs on its preview image with qwen4 parsers, NVFP4 KV cache, MTP x3 and 1M context starting at 262k")
+let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
+check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
+      && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
+      && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144,
+      "RadixArk Qwen4 NVFP4 runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
 var viRecipe = Recipe(name: "Inkling 2 Mini", startCommand: viStart, stopCommand: "", upstreamModel: "inkling-2-mini")
 check(VLLM.contextOptions(vi) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] && !VLLM.contextOptions(vq).contains(524_288),
       "1M-window models offer 512k; 262k models don't")
@@ -453,7 +481,7 @@ check(VLLM.memoryFraction(of: viStart) == 0.38 && VLLM.memoryFraction(of: VLLM.f
 check(viRecipe.hasReasoning && viRecipe.takesImages, "Inkling counts as reasoning (its --reasoning-parser) and takes images")
 viRecipe.reasoning = false
 check(!viRecipe.hasReasoning, "the reasoning toggle still overrides the guess")
-for (name, s) in [("vllm start", vqStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript),
+for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 download", VLLM.downloadScript(vq4)), ("qwen4 delete", VLLM.deleteScript(vq4)), ("qwen4 nvfp4 start", vq4nStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript),
                   ("vllm download", VLLM.downloadScript(vg)), ("vllm delete", VLLM.deleteScript(vg))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")

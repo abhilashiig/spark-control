@@ -4,31 +4,23 @@ import UniformTypeIdentifiers
 
 // MARK: Model
 
-/// How long a reasoning model thinks before answering. Built on what the Spark's Qwen servers honour:
-/// enable_thinking turns thinking off, and vLLM's thinking_token_budget caps it (reasoning_effort is ignored).
-enum ThinkingEffort: String, CaseIterable, Identifiable {
-    case off, low, medium, high
-    var id: Self { self }
-    var label: String { rawValue.capitalized }
-
-    var detail: String {
-        switch self {
-        case .off: "No thinking: fastest replies"
-        case .low: "Thinks briefly, up to about 1,000 tokens"
-        case .medium: "Thinks up to about 4,000 tokens"
-        case .high: "Thinks as long as the model needs"
-        }
+/// Normalizes a saved chat effort string (legacy "off" → "none") and labels it for the chat header.
+private enum ChatEffort {
+    static func normalize(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        return raw == "off" ? "none" : raw
     }
 
-    init(_ raw: String?) { self = raw.flatMap(Self.init(rawValue:)) ?? .high }
+    static func menuLabel(_ e: String, onOff: Bool) -> String {
+        if onOff { return e == "none" ? "Off" : "On" }
+        return Transform.effortLabel(e)
+    }
 
-    func apply(to body: inout [String: Any]) {
-        switch self {
-        case .off: body["chat_template_kwargs"] = ["enable_thinking": false]
-        case .low: body["thinking_token_budget"] = 1024
-        case .medium: body["thinking_token_budget"] = 4096
-        case .high: break
-        }
+    static func pillLabel(_ selected: String?, modelDefault: String?, onOff: Bool) -> String {
+        guard let e = selected ?? modelDefault else { return "Thinking" }
+        if e == "none" { return "Thinking off" }
+        if onOff { return "Thinking on" }
+        return "\(Transform.effortLabel(e)) effort"
     }
 }
 
@@ -224,7 +216,9 @@ final class ChatStore {
             "model": chat.model, "messages": messages,
             "stream": true, "stream_options": ["include_usage": true],
         ]
-        ThinkingEffort(chat.effort).apply(to: &body)
+        if let effort = ChatEffort.normalize(chat.effort) {
+            body["reasoning_effort"] = effort
+        }
         return Self.post(body, baseURL: baseURL, apiKey: apiKey)
     }
 
@@ -233,8 +227,8 @@ final class ChatStore {
     private func generateTitle(_ question: String, fallback: String, chatID: UUID, model: String, baseURL: String, apiKey: String) async {
         let body: [String: Any] = [
             "model": model, "max_tokens": 300,
-            // Reasoning models would spend the token budget thinking about a title.
-            "chat_template_kwargs": ["enable_thinking": false],
+            // Reasoning models would spend the token budget thinking about a title; the gateway fits "none" to each model.
+            "reasoning_effort": "none",
             "messages": [
                 ["role": "system", "content": "Write a short title, at most 6 words, for a chat that starts with the user's message below. Reply with the title only: no quotes, no trailing punctuation."],
                 ["role": "user", "content": String(question.prefix(4000))],
@@ -605,19 +599,27 @@ private struct Conversation: View {
                     .help("Profile")
                     .sheet(isPresented: $editingProfiles) { ProfilesEditor(selection: chat?.profile ?? state.config.profiles.first?.id) }
                     if current?.hasReasoning == true || chat?.effort != nil {
-                        let effort = ThinkingEffort(chat?.effort)
+                        let selected = ChatEffort.normalize(chat?.effort)
+                        let choices = current?.thinkingChoices ?? ["none", "high"]
+                        let onOff = current?.effortLevels == nil
                         Menu {
                             Section("Thinking Effort") {
-                                ForEach(ThinkingEffort.allCases) { e in
-                                    Toggle(isOn: Binding(get: { effort == e },
-                                                         set: { _ in store.update(chatID) { $0.effort = e == .high ? nil : e.rawValue } })) {
-                                        Text(e.label)
-                                        Text(e.detail)
+                                Toggle(isOn: Binding(get: { selected == nil },
+                                                     set: { _ in store.update(chatID) { $0.effort = nil } })) {
+                                    Text("Model Default")
+                                    if let d = current?.effort { Text(ChatEffort.menuLabel(d, onOff: onOff)) }
+                                }
+                                Divider()
+                                ForEach(choices, id: \.self) { e in
+                                    Toggle(isOn: Binding(get: { selected == e },
+                                                         set: { _ in store.update(chatID) { $0.effort = e } })) {
+                                        Text(ChatEffort.menuLabel(e, onOff: onOff))
                                     }
                                 }
                             }
                         } label: {
-                            Text(effort == .off ? "Thinking off" : "\(effort.label) effort").font(.system(size: 13)).lineLimit(1).headerPill()
+                            Text(ChatEffort.pillLabel(selected, modelDefault: current?.effort, onOff: onOff))
+                                .font(.system(size: 13)).lineLimit(1).headerPill()
                         }
                         .menuStyle(.button)
                         .buttonStyle(.plain)

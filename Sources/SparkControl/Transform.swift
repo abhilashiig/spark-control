@@ -67,8 +67,9 @@ enum Transform {
         guard recipe.hasReasoning else { return [] }
         let r = body["reasoning"] as? [String: Any]
         if body["reasoning_effort"] != nil, !(body["reasoning_effort"] is String) { return [] }
+        let kw = body["chat_template_kwargs"] as? [String: Any]
         let asked = body["reasoning_effort"] as? String ?? r?["effort"] as? String
-            ?? (r?["enabled"] as? Bool == false ? "none" : nil)
+            ?? (r?["enabled"] as? Bool == false || kw?["enable_thinking"] as? Bool == false ? "none" : nil)
         guard let e = (asked ?? recipe.effort)?.lowercased(),
               let rank = efforts.firstIndex(of: e == "off" ? "none" : e)
         else { return [] }

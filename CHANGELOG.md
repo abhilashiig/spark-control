@@ -5,6 +5,13 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- vLLM: added **Qwen4 35B-A3B** (`Qwen/Qwen4-35B-A3B-FP8`) and **Qwen4 35B-A3B NVFP4** (`RadixArk/Qwen4-35B-A3B-NVFP4`) on vLLM's Qwen4 preview image with images, native NVFP4 KV cache, `qwen4` reasoning and tool-call parsers, MTP ×3 drafts, and a 1M-token context window (starting at 262k).
+- Thinking effort support for Qwen4 models (Off, Low, High and X-High), with automatic reasoning and vision detection.
+
+### Changed
+- Chat: the Thinking Effort menu now lists each model's own thinking levels (plus Model Default) and sends `reasoning_effort` through the gateway's translation, matching Pi, Kilo Code and Hermes.
+
 ## [1.16.0] - 2026-11-29
 
 ### Added

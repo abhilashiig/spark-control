@@ -56,10 +56,33 @@ enum VLLM {
     }
 
     static let qwenParsers = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
+    static let qwen4Parsers = ["--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4"]
+    /// vllm/vllm-openai:qwen4 (multi-arch amd64 + arm64-cu132), pinned by digest.
+    static let qwen4Image = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
     static let nemotronParsers = ["--reasoning-parser", "nemotron_v3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
 
-    /// NVFP4 checkpoints that fit one GB10 and carry MTP. Sources for each suggestion are in the README.
+    /// Checkpoints that fit one GB10 and carry MTP. Sources for each suggestion are in the README.
     static let catalog: [Model] = [
+        // No vLLM release serves Qwen4 yet: vLLM's qwen4 preview image, pinned by digest (multi-arch amd64 + arm64-cu132).
+        // Flags and MTP x3 from vLLM's official Qwen4-35B-A3B recipe (recipes.vllm.ai/Qwen/Qwen4-35B-A3B).
+        // 39.7 GB FP8 weights on GPU + 20.5 GB FP8 N-gram table offloaded to host RAM (shared on GB10 unified memory).
+        Model(id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B",
+              repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
+              image: qwen4Image,
+              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
+              parsers: qwen4Parsers,
+              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "nvfp4", "--attention-config.indexer_kv_dtype", "fp8"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 65,
+              note: "Official FP8 with images, native NVFP4 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Uses ~40 GB GPU memory plus 20.5 GB host RAM for its N-gram table. Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed."),
+        // ModelOpt MIXED_PRECISION: NVFP4 routed experts + FP8 PLE N-gram table, BF16 attention/vision/MTP (~26.4 GB GPU + 20.5 GB host RAM).
+        Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
+              repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
+              image: qwen4Image,
+              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
+              parsers: qwen4Parsers,
+              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "nvfp4", "--attention-config.indexer_kv_dtype", "fp8"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 50,
+              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table (~26 GB GPU + 20.5 GB host RAM) with images, native NVFP4 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed."),
         Model(id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B-A3B",
               repo: .init(id: "nvidia/Qwen3.6-35B-A3B-NVFP4", revision: "1355db6a052410cfd62085d94b58866fd0f2c3c5"),
               suggested: 3, parsers: qwenParsers,

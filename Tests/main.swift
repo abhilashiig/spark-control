@@ -570,6 +570,33 @@ for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 do
     check(code == 0, "\(name) script parses: \(out)")
 }
 check(VLLM.downloadScript(vg).contains("HF_TOKEN_PATH=/tmp/hf-token"), "vLLM downloads see the hf auth login token, so gated repos download")
+// vLLM download uses local hf when installed (with HF_HUB_CACHE exported for every repo), falling back to docker run when absent
+let vdlHome = FileManager.default.temporaryDirectory.appending(path: "vllm-dl-\(getpid())")
+try! FileManager.default.createDirectory(at: vdlHome.appending(path: ".local/bin"), withIntermediateDirectories: true)
+try! FileManager.default.createDirectory(at: vdlHome.appending(path: "bin"), withIntermediateDirectories: true)
+let vdlHF = vdlHome.appending(path: ".local/bin/hf")
+let vdlDocker = vdlHome.appending(path: "bin/docker")
+try! Data("#!/bin/sh\necho \"hf[$HF_HUB_CACHE] $*\" >> \"$HOME/calls\"\n".utf8).write(to: vdlHF)
+try! Data("#!/bin/sh\necho \"docker $*\" >> \"$HOME/calls\"\n".utf8).write(to: vdlDocker)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vdlHF.path)
+try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vdlDocker.path)
+let vdlEnv = ["HOME": vdlHome.path, "PATH": vdlHome.appending(path: "bin").path + ":/usr/bin:/bin"]
+_ = bash(VLLM.downloadScript(vg) + "\nwait", env: vdlEnv)
+Thread.sleep(forTimeInterval: 1)
+let vdlLocalCalls = (try? String(contentsOf: vdlHome.appending(path: "calls"), encoding: .utf8)) ?? ""
+let vdlLocalOK = FileManager.default.fileExists(atPath: vdlHome.appending(path: ".local/share/spark-control/tensorfold-data/\(vg.key).ok").path)
+try? FileManager.default.removeItem(at: vdlHF)
+try? FileManager.default.removeItem(at: vdlHome.appending(path: "calls"))
+_ = bash(VLLM.downloadScript(vg) + "\nwait", env: vdlEnv)
+Thread.sleep(forTimeInterval: 1)
+let vdlFallbackCalls = (try? String(contentsOf: vdlHome.appending(path: "calls"), encoding: .utf8)) ?? ""
+let vdlFallbackOK = FileManager.default.fileExists(atPath: vdlHome.appending(path: ".local/share/spark-control/tensorfold-data/\(vg.key).ok").path)
+try? FileManager.default.removeItem(at: vdlHome)
+let vdlHub = vdlHome.appending(path: ".cache/huggingface/hub").path
+check(vdlLocalCalls == "hf[\(vdlHub)] download \(vg.repo.id) --revision \(vg.repo.revision!)\nhf[\(vdlHub)] download \(vg.drafter!.id)\n"
+      && vdlLocalOK && !vdlLocalCalls.contains("docker")
+      && vdlFallbackCalls.hasPrefix("docker run ") && vdlFallbackOK,
+      "vLLM downloads prefer the Spark's local hf CLI when installed and fall back to docker run otherwise: local=\(vdlLocalCalls) fallback=\(vdlFallbackCalls)")
 check(TensorFold.parseStatus("VLLM|ready\nMODEL|vllm-qwen3.6-35b-a3b|running|7|x").vllm == "ready", "vLLM status parses")
 check(!TensorFold.uninstallScript(models: TensorFold.catalog).contains(#"rm -rf "$D""#), "removing TensorFold keeps the shared data folder")
 

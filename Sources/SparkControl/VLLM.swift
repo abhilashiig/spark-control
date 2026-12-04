@@ -149,12 +149,16 @@ enum VLLM {
 
     static let removeScript = "docker ps -aq --filter name=^spark-vllm | xargs -r docker rm -f >/dev/null 2>&1; docker rmi \(image) && echo '› Removed the vLLM image'"
 
-    /// Downloads with the `hf` tool inside the vLLM image, so the Spark needs nothing else installed, as the
-    /// Spark's user so the cache stays theirs (TensorFold and `hf` can still update or delete it). Detached
-    /// from SSH; the `.ok` marker is written only when every repo downloaded. Drafters follow `main`, which
-    /// is what vLLM resolves offline.
+    /// Downloads with the Spark's `hf` CLI when installed (using the host's network, DNS and xet cache),
+    /// falling back to `hf` inside the vLLM image so the Spark needs nothing else installed, as the Spark's
+    /// user so the cache stays theirs (TensorFold and `hf` can still update or delete it). Detached from SSH;
+    /// the `.ok` marker is written only when every repo downloaded. Drafters follow `main`, which is what
+    /// vLLM resolves offline.
     static func downloadScript(_ m: Model) -> String {
-        let pulls = m.downloads.map { r in
+        let localPulls = m.downloads.map { r in
+            "\"$HF\" download \(SSH.quote(r.id))" + (r.revision.map { " --revision \($0)" } ?? "")
+        }.joined(separator: " && ")
+        let containerPulls = m.downloads.map { r in
             "hf download \(SSH.quote(r.id))" + (r.revision.map { " --revision \($0)" } ?? "")
         }.joined(separator: " && ")
         // The container's HOME is /tmp, so it can't see `hf auth login`'s token: mount it read-only (gated repos
@@ -163,11 +167,16 @@ enum VLLM {
             "echo '› Pulling its vLLM image'; docker pull \(i) 2>&1 | grep --line-buffered -v -E 'Waiting|Downloading|Extracting|Verifying|Pulling fs layer' || true\n"
         } ?? ""
         let job = pull + """
-        T="${HF_TOKEN_PATH:-${HF_HOME:-$HOME/.cache/huggingface}/token}"; A=(); [ -f "$T" ] && A=(-v "$T:/tmp/hf-token:ro" -e HF_TOKEN_PATH=/tmp/hf-token)
-        docker run --rm --user "$(id -u):$(id -g)" --entrypoint bash -v "$H:/hub" -e HF_HUB_CACHE=/hub -e HOME=/tmp -e HF_TOKEN "${A[@]}" \(m.runImage) -c \(SSH.quote(pulls)) && touch "$D/\(m.key).ok"
+        if [ -x "$HF" ]; then
+          export HF_HUB_CACHE="$H"
+          \(localPulls)
+        else
+          T="${HF_TOKEN_PATH:-${HF_HOME:-$HOME/.cache/huggingface}/token}"; A=(); [ -f "$T" ] && A=(-v "$T:/tmp/hf-token:ro" -e HF_TOKEN_PATH=/tmp/hf-token)
+          docker run --rm --user "$(id -u):$(id -g)" --entrypoint bash -v "$H:/hub" -e HF_HUB_CACHE=/hub -e HOME=/tmp -e HF_TOKEN "${A[@]}" \(m.runImage) -c \(SSH.quote(containerPulls))
+        fi && touch "$D/\(m.key).ok"
         """
         return """
-        export D="\(TensorFold.dataDir)" H="\(TensorFold.hubDir)"
+        export D="\(TensorFold.dataDir)" H="\(TensorFold.hubDir)" HF="$(command -v hf || echo "$HOME/.local/bin/hf")"
         mkdir -p "$D" "$H"; rm -f "$D/\(m.key).ok"
         if [ ! -e "$D/\(m.key).log" ]; then
           : > "$D/\(m.key).keep"

@@ -1051,11 +1051,20 @@ var bkDenied = bkEnv
 (bkDenied["BK_RC"], bkDenied["BK_ERR"]) = ("23", "rsync: [sender] send_files failed to open \"\(bkHome.path)/proj/sub/t.json\": Permission denied (13)")
 _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkDenied)
 let denied = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
-check(denied?.state == .failed && denied?.last == "✗ 1 file in proj couldn't be copied: permission denied on \(bkHome.path)/proj/sub/t.json. Fix with: sudo chown -R \(NSUserName()): '\(bkHome.path)/proj/sub'",
+check(denied?.state == .failed && denied?.last == "✗ 1 file in proj couldn't be copied (permission denied): sub/t.json. Fix with: sudo chown -R \(NSUserName()): '\(bkHome.path)/proj/sub'",
       "an unreadable file is named with the chown that fixes it: \(String(describing: denied))")
 check(bash(Backup.quickScript, env: bkEnv).1.contains("STEP|backup-sda1|1/1|proj"), "a failed backup keeps which folder it was on")
 _ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
 check(!bash(Backup.quickScript, env: bkEnv).1.contains("STEP|"), "dismissing clears it")
+// No chown advice outside the home folder, nor when rsync names no file.
+for err in ["rsync: [sender] change_dir \"/etc/x\" failed: Permission denied (13)", "rsync: opendir failed: Permission denied (13)"] {
+    var e = bkEnv
+    (e["BK_RC"], e["BK_ERR"]) = ("23", err)
+    _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: e)
+    let j = Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first
+    check(j?.state == .failed && j?.last.contains("permission denied") == true && j?.last.contains("chown") == false, "no chown offered for \(err): \(String(describing: j))")
+    _ = bash(Backup.dismissScript(Backup.backupKey(bkMounted)), env: bkEnv)
+}
 var bkVanished = bkEnv
 bkVanished["BK_RC"] = "24"
 _ = bash(Backup.backupScript(bkMounted, sources: ["~/proj"]) + "\nwait", env: bkVanished)

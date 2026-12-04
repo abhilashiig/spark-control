@@ -235,7 +235,7 @@ enum Backup {
     /// chown that fixes it. Files that vanish mid-copy (exit 24, e.g. a download finishing) aren't a failure.
     private static let copy = #"""
     copy() {
-      local s=$1 t=$2 w=$3 e bytes free r=0 u f o top rel; shift 3
+      local s=$1 t=$2 w=$3 e bytes free r=0 u f o top rel fix; shift 3
       e=$t; while [ ! -d "$e" ]; do e=${e%/*}; e=${e:-/}; done
       bytes=$(rsync -aHn --stats "$@" "$s/" "$t/" 2>/dev/null | awk -F': ' '/^Total transferred file size/ {gsub(/[^0-9]/, "", $2); print $2}')
       free=$(df -PB1 "$e" | awk 'NR==2{print $4}')
@@ -248,9 +248,11 @@ enum Backup {
       if [ "$u" -gt 0 ]; then
         f=$(sed -n 's/^[^"]*"\([^"]*\)".*Permission denied.*/\1/p' "$D/$K.err" | head -1)
         o=$(stat -c %U "$f" 2>/dev/null || stat -c %U "${f%/*}" 2>/dev/null)
-        case "$f" in "$s"/*) top=$s;; "$t"/*) top=$t;; *) top=${f%/*};; esac
-        rel=${f#"$top/"}; top="$top/${rel%%/*}"
-        echo "✗ $u file$([ "$u" = 1 ] || echo s) in $w couldn't be copied: permission denied on $f${o:+ (owned by $o)}. Fix with: sudo chown -R $(id -un): '$top'"
+        case "$f" in "$s"/?*) top=$s;; "$t"/?*) top=$t;; *) top=;; esac
+        rel=${f#"$top/"}; [ -z "$top" ] || top="$top/${rel%%/*}"
+        # Only inside the home folder: a chown -R pasted for /etc or / would break the Spark.
+        case "$top" in "$HOME"/?*) fix=" Fix with: sudo chown -R $(id -un): '$top'";; *) fix=;; esac
+        echo "✗ $u file$([ "$u" = 1 ] || echo s) in $w couldn't be copied (permission denied): ${rel:-$f}${o:+, owned by $o}.$fix"
       else
         f=$(grep -v '^rsync error' "$D/$K.err" | tail -1)
         echo "✗ Copying $w failed: ${f:-rsync stopped with code $r}"

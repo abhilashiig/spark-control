@@ -362,7 +362,9 @@ struct BackupView: View {
                     ProgressView(value: j.percent ?? 0)
                     Text(j.last.isEmpty ? "Starting…" : Backup.progress(j.last)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 } else {
-                    Text(j.last.isEmpty ? "Failed" : j.last).font(.caption).foregroundStyle(.red).lineLimit(2)
+                    Text(j.last.isEmpty ? "Failed" : j.last).font(.caption).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                 }
             }
             Spacer()

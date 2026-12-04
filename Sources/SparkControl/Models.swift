@@ -102,6 +102,9 @@ struct Recipe: Codable, Identifiable, Hashable {
     /// The API model name, fixed once the model is added or first started so renaming it doesn't break clients.
     /// nil = not fixed yet: follows the name.
     var api: String?
+    /// Whether this model's backend has reported engine-native timing metrics (`metrics` / `timings` / `meta_info`).
+    /// Learned automatically on the first completed request and persisted in the database.
+    var engineMetrics: Bool?
 
     /// The name clients put in the `model` field.
     var apiID: String {
@@ -169,6 +172,52 @@ struct Recipe: Codable, Identifiable, Hashable {
         let m = model.lowercased()
         return m == apiID || m == name.lowercased()
             || (!upstreamModel.isEmpty && Transform.norm(m) == Transform.norm(upstreamModel))
+    }
+
+    struct MetricsSourceInfo: Equatable {
+        enum Source: Equatable { case engine, app }
+        var source: Source
+        var verified: Bool
+        var badge: String
+        var label: String
+        var detail: String
+    }
+
+    /// Whether prefill/decode speeds for this model come from the inference engine or Spark Control's gateway.
+    func metricsSource(engine: String) -> MetricsSourceInfo {
+        if let observed = engineMetrics {
+            if observed {
+                return MetricsSourceInfo(
+                    source: .engine, verified: true,
+                    badge: "Engine metrics", label: "Inference engine",
+                    detail: "Prefill, decode, and TTFT are fetched directly from \(engine)’s per-request metrics."
+                )
+            }
+            return MetricsSourceInfo(
+                source: .app, verified: true,
+                badge: "App-measured", label: "Spark Control",
+                detail: "\(engine) didn’t return per-request timings; Spark Control calculates speeds from streaming chunks at the gateway."
+            )
+        }
+        let cmd = startCommand.lowercased()
+        let expectsEngine = (engine == "vLLM" && cmd.contains("--enable-per-request-metrics") && !cmd.contains("--disable-per-request-metrics"))
+            || engine == "Ollama"
+            || cmd.contains("llama-server")
+        if expectsEngine {
+            return MetricsSourceInfo(
+                source: .engine, verified: false,
+                badge: "Engine metrics", label: "Inference engine",
+                detail: "\(engine) is configured to return per-request timings directly; confirmed on the first request."
+            )
+        }
+        let detail = engine == "TensorFold"
+            ? "TensorFold doesn’t include per-request timings in HTTP responses; Spark Control calculates speeds from streaming chunks at the gateway."
+            : "Spark Control calculates speeds from streaming chunks unless \(engine == "Custom" ? "the server" : engine) returns native timings (checked on the first request)."
+        return MetricsSourceInfo(
+            source: .app, verified: false,
+            badge: "App-measured", label: "Spark Control",
+            detail: detail
+        )
     }
 }
 
@@ -524,6 +573,11 @@ extension Store {
     }
 }
 
+enum TimingSource: String, Codable, Equatable {
+    case engine
+    case gateway
+}
+
 struct UsageRecord: Codable {
     var date: Date
     var model: String
@@ -534,9 +588,17 @@ struct UsageRecord: Codable {
     var cached: Int?
     var reasoning: Int?
     var cost: Double
-    /// Streamed requests only: seconds to the first token, and from first token to the end.
+    /// Seconds to the first token (or pure prefill time when from engine timings), and decode duration.
     var ttft: Double?
     var decodeTime: Double?
+    var queueTime: Double?
+    /// Persisted speeds (preferring engine-native figures when reported).
+    var prefillTPS: Double?
+    var decodeTPS: Double?
+    var timingSource: TimingSource?
+
+    var effectivePrefillTPS: Double? { prefillTPS ?? Speed.prefill(prompt: prompt, cached: cached ?? 0, ttft: ttft) }
+    var effectiveDecodeTPS: Double? { decodeTPS ?? Speed.decode(completion: completion, decodeTime: decodeTime) }
 }
 
 /// One gateway call. Rows live in the database and survive restarts; the body is loaded only
@@ -560,7 +622,14 @@ struct RequestEntry: Identifiable {
     var cost = 0.0
     var ttft: Double?
     var decodeTime: Double?
+    var queueTime: Double?
+    var prefillTPS: Double?
+    var decodeTPS: Double?
+    var timingSource: TimingSource?
     var error: String?
+
+    var effectivePrefillTPS: Double? { prefillTPS ?? Speed.prefill(prompt: prompt, cached: cached, ttft: ttft) }
+    var effectiveDecodeTPS: Double? { decodeTPS ?? Speed.decode(completion: completion, decodeTime: decodeTime) }
 
     init(id: UUID = UUID(), date: Date = Date(), method: String, path: String, model: String, client: String,
          userAgent: String, thinking: String?) {
@@ -702,24 +771,30 @@ enum Store {
     }
 
     static func finishRequest(_ id: UUID, status: Int, duration: Double, prompt: Int, completion: Int, cached: Int,
-                              reasoning: Int, cost: Double, ttft: Double?, decodeTime: Double?, error: String?) {
+                              reasoning: Int, cost: Double, ttft: Double?, decodeTime: Double?,
+                              queueTime: Double? = nil, prefillTPS: Double? = nil, decodeTPS: Double? = nil,
+                              timingSource: TimingSource? = nil, error: String?) {
         Database.shared.runLater("""
         UPDATE requests SET status = ?, duration = ?, prompt = ?, completion = ?, cached = ?, reasoning = ?,
-               cost = ?, ttft = ?, decode_time = ?, error = ?
+               cost = ?, ttft = ?, decode_time = ?, queue_time = ?, prefill_tps = ?, decode_tps = ?, timing_source = ?, error = ?
         WHERE id = ?
-        """, [status, duration, prompt, completion, cached, reasoning, cost, ttft, decodeTime, error, id.uuidString])
+        """, [status, duration, prompt, completion, cached, reasoning, cost, ttft, decodeTime,
+              queueTime, prefillTPS, decodeTPS, timingSource?.rawValue, error, id.uuidString])
     }
 
     static func finishRequest(_ e: RequestEntry) {
         finishRequest(e.id, status: e.status, duration: e.duration, prompt: e.prompt, completion: e.completion,
-                      cached: e.cached, reasoning: e.reasoning, cost: e.cost, ttft: e.ttft, decodeTime: e.decodeTime, error: e.error)
+                      cached: e.cached, reasoning: e.reasoning, cost: e.cost, ttft: e.ttft, decodeTime: e.decodeTime,
+                      queueTime: e.queueTime, prefillTPS: e.prefillTPS, decodeTPS: e.decodeTPS,
+                      timingSource: e.timingSource, error: e.error)
     }
 
     /// The newest requests, bodies excluded; usage-only rows (migrated from usage.jsonl) stay out of the list.
     static func loadRequests(limit: Int = requestsInMemory) -> [RequestEntry] {
         Database.shared.rows("""
         SELECT id, date, method, path, model, client, user_agent, thinking, status, duration,
-               prompt, completion, cached, reasoning, cost, ttft, decode_time, error
+               prompt, completion, cached, reasoning, cost, ttft, decode_time,
+               queue_time, prefill_tps, decode_tps, timing_source, error
         FROM requests WHERE usage_only = 0 ORDER BY date DESC, rowid DESC LIMIT ?
         """, [limit]).compactMap { row in
             guard let id = UUID(uuidString: row[0] as? String ?? "") else { return nil }
@@ -736,7 +811,11 @@ enum Store {
             e.cost = row[14] as? Double ?? 0
             e.ttft = row[15] as? Double
             e.decodeTime = row[16] as? Double
-            e.error = row[17] as? String
+            e.queueTime = row[17] as? Double
+            e.prefillTPS = row[18] as? Double
+            e.decodeTPS = row[19] as? Double
+            e.timingSource = (row[20] as? String).flatMap(TimingSource.init(rawValue:))
+            e.error = row[21] as? String
             return e
         }
     }
@@ -752,13 +831,16 @@ enum Store {
     /// that could walk past it. One indexed read; the page runs it on demand, off the main thread.
     static func loadUsage(since: Date) -> [UsageRecord] {
         Database.shared.rows("""
-        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time
+        SELECT date, model, client, prompt, completion, cached, reasoning, cost, ttft, decode_time,
+               queue_time, prefill_tps, decode_tps, timing_source
         FROM requests WHERE (prompt > 0 OR completion > 0) AND date >= ? ORDER BY date
         """, [since.timeIntervalSince1970]).map { row in
             UsageRecord(date: Date(timeIntervalSince1970: row[0] as? Double ?? 0), model: row[1] as? String ?? "",
                         client: (row[2] as? String)?.nilIfEmpty, prompt: row[3] as? Int ?? 0, completion: row[4] as? Int ?? 0,
                         cached: row[5] as? Int, reasoning: row[6] as? Int, cost: row[7] as? Double ?? 0,
-                        ttft: row[8] as? Double, decodeTime: row[9] as? Double)
+                        ttft: row[8] as? Double, decodeTime: row[9] as? Double,
+                        queueTime: row[10] as? Double, prefillTPS: row[11] as? Double, decodeTPS: row[12] as? Double,
+                        timingSource: (row[13] as? String).flatMap(TimingSource.init(rawValue:)))
         }
     }
 
@@ -809,17 +891,64 @@ private extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
-/// Speeds are only known for streamed requests (time to first token is measurable there).
+extension Duration {
+    var seconds: Double { Double(components.seconds) + Double(components.attoseconds) * 1e-18 }
+}
+
+/// Speeds prefer engine-reported timings (`vLLM metrics`, `Ollama/llama.cpp timings`, `SGLang meta_info`)
+/// and fall back to gateway-measured streaming timings when the backend reports none.
 enum Speed {
+    /// Minimum gateway-measured decode window (seconds). Shorter windows across LAN/Tailscale SSE chunks are
+    /// dominated by TCP packet coalescing or single-step speculative bursts and produce bogus tok/s spikes.
+    static let minGatewayDecodeSeconds = 0.02
+
     /// Prompt tokens actually computed (not from cache) per second of time-to-first-token.
     static func prefill(prompt: Int, cached: Int, ttft: Double?) -> Double? {
         guard let ttft, ttft > 0, prompt - cached > 0 else { return nil }
         return Double(prompt - cached) / ttft
     }
+
     /// Generated tokens (incl. reasoning) per second after the first token.
     static func decode(completion: Int, decodeTime: Double?) -> Double? {
         guard let decodeTime, decodeTime > 0, completion > 1 else { return nil }
         return Double(completion - 1) / decodeTime
+    }
+
+    struct Resolved: Equatable {
+        var ttft: Double?
+        var decodeTime: Double?
+        var queueTime: Double?
+        var prefillTPS: Double?
+        var decodeTPS: Double?
+        var source: TimingSource?
+    }
+
+    /// Combines engine-reported metrics (preferred) with gateway-measured streaming timings (fallback).
+    static func resolve(usage: Transform.Usage?, engine: Transform.EngineMetrics?,
+                        gatewayTTFT: Double?, gatewayDecodeTime: Double?, tokenChunks: Int) -> Resolved {
+        let prompt = usage?.prompt ?? 0
+        let cached = usage?.cached ?? 0
+        let completion = usage?.completion ?? 0
+
+        // Gateway fallback is only trustworthy when at least 3 token chunks arrived separately (excluding
+        // 1–2 burst tool-call flushes) and decode spanned at least `minGatewayDecodeSeconds`.
+        let gwTTFT = tokenChunks >= 3 ? gatewayTTFT.flatMap { $0 > 0 ? $0 : nil } : nil
+        let gwDecode = tokenChunks >= 3 ? gatewayDecodeTime.flatMap { $0 >= minGatewayDecodeSeconds ? $0 : nil } : nil
+
+        if let e = engine, e.hasTimings {
+            let ttft = e.ttft ?? gwTTFT
+            let decodeTime = e.decodeTime ?? (e.decodeTPS == nil ? gwDecode : nil)
+            let prefillTPS = e.prefillTPS ?? prefill(prompt: prompt, cached: cached, ttft: ttft)
+            let decodeTPS = e.decodeTPS ?? decode(completion: completion, decodeTime: decodeTime)
+            return Resolved(ttft: ttft, decodeTime: decodeTime, queueTime: e.queueTime,
+                            prefillTPS: prefillTPS, decodeTPS: decodeTPS, source: .engine)
+        }
+
+        let prefillTPS = prefill(prompt: prompt, cached: cached, ttft: gwTTFT)
+        let decodeTPS = decode(completion: completion, decodeTime: gwDecode)
+        let source: TimingSource? = (gwTTFT != nil || gwDecode != nil) ? .gateway : nil
+        return Resolved(ttft: gwTTFT, decodeTime: gwDecode, queueTime: engine?.queueTime,
+                        prefillTPS: prefillTPS, decodeTPS: decodeTPS, source: source)
     }
 }
 
@@ -860,6 +989,7 @@ extension Recipe {
         context = try c.decodeIfPresent(Int.self, forKey: .context)
         modelSampling = try c.value(.modelSampling, or: d.modelSampling)
         api = try c.decodeIfPresent(String.self, forKey: .api)
+        engineMetrics = try c.decodeIfPresent(Bool.self, forKey: .engineMetrics)
     }
 }
 

@@ -201,7 +201,7 @@ enum VLLM {
                     "-e HF_HUB_OFFLINE=1", m.runImage,
                     m.repo.id] + (m.repo.revision.map { ["--revision", $0] } ?? [])
         args += ["--served-model-name", name,
-                 "--max-num-seqs \(m.maxSeqs)", "--enable-prefix-caching --enable-prompt-tokens-details"]
+                 "--max-num-seqs \(m.maxSeqs)", "--enable-prefix-caching --enable-prompt-tokens-details --enable-per-request-metrics"]
         args += m.parsers + m.flags
         let cmd = withMemory(withContext(args.joined(separator: " "), m.startWindow ?? m.window), m.memoryGB, total: total,
                              footprint: m.footprintGB)
@@ -247,8 +247,14 @@ enum VLLM {
     static func synced(_ command: String, model id: String?) -> String {
         guard let m = model(id) else { return command }
         // Without it vLLM reports 0 cached tokens even on prefix-cache hits.
-        let command = command.contains("--enable-prompt-tokens-details") ? command
+        var command = command.contains("--enable-prompt-tokens-details") ? command
             : command.replacingOccurrences(of: " --enable-prefix-caching", with: " --enable-prefix-caching --enable-prompt-tokens-details")
+        // Engine-reported per-request timing metrics (TTFT, decode time, queue time). Respect an explicit --disable.
+        if !command.contains("--enable-per-request-metrics"), !command.contains("--disable-per-request-metrics") {
+            command = command.contains(" --enable-prompt-tokens-details")
+                ? command.replacingOccurrences(of: " --enable-prompt-tokens-details", with: " --enable-prompt-tokens-details --enable-per-request-metrics")
+                : command + " --enable-per-request-metrics"
+        }
         guard m.footprintGB != nil else { return fitted(command, m) }
         var c = command
         if !c.contains("--kv-cache-memory-bytes") {

@@ -320,6 +320,7 @@ struct ModelsView: View {
                     actions(r, p)
                     VStack(spacing: 12) {
                         detail("Engine", state.engineName(r))
+                        detail("Speed metrics", r.metricsSource(engine: state.engineName(r)).label)
                         detail("Model ID", r.apiID, mono: true)
                         detail("Context", context(r), mono: true)
                         detail("Draft model", ["—", "Off"].contains(drafts(r)) ? "None" : drafts(r))

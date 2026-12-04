@@ -56,7 +56,8 @@ final class Database {
             user_agent TEXT NOT NULL DEFAULT '', thinking TEXT, status INTEGER NOT NULL DEFAULT 0,
             duration REAL NOT NULL DEFAULT 0, prompt INTEGER NOT NULL DEFAULT 0, completion INTEGER NOT NULL DEFAULT 0,
             cached INTEGER NOT NULL DEFAULT 0, reasoning INTEGER NOT NULL DEFAULT 0, cost REAL NOT NULL DEFAULT 0,
-            ttft REAL, decode_time REAL, error TEXT, body_size INTEGER NOT NULL DEFAULT 0, body TEXT,
+            ttft REAL, decode_time REAL, queue_time REAL, prefill_tps REAL, decode_tps REAL, timing_source TEXT,
+            error TEXT, body_size INTEGER NOT NULL DEFAULT 0, body TEXT,
             usage_only INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS requests_date ON requests(date DESC);
         CREATE INDEX IF NOT EXISTS requests_body_size ON requests(date DESC, body_size) WHERE body_size > 0;
@@ -72,6 +73,11 @@ final class Database {
             kind TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS attachments_message ON attachments(message_id);
         """)
+        // Upgrade existing databases in place with the engine-timing columns.
+        let reqCols = Set(query("PRAGMA table_info(requests)", []).compactMap { $0[1] as? String })
+        for (col, type) in [("queue_time", "REAL"), ("prefill_tps", "REAL"), ("decode_tps", "REAL"), ("timing_source", "TEXT")] where !reqCols.contains(col) {
+            exec("ALTER TABLE requests ADD COLUMN \(col) \(type);")
+        }
         Store.migrateJSONFiles(self)
         // "In progress" rows left by a previous session can't be running; say so instead of spinning.
         exec("UPDATE requests SET status = 502, error = COALESCE(error, 'the app quit before the request finished') WHERE status = 0")

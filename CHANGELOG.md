@@ -5,6 +5,18 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- vLLM: managed models now start with `--enable-per-request-metrics` (existing saved vLLM recipes pick it up automatically on launch) so vLLM returns server-side TTFT, decode time, and scheduler queue wait directly in each response.
+- Requests & Usage: when an inference engine reports native timings (vLLM `metrics`, Ollama/llama.cpp `timings`, or SGLang `meta_info`), Spark Control saves and displays those engine speeds directly — including for non-streaming requests — with an **Engine** / **Gateway** badge and queue time in the request detail pane.
+- Models: each model's page (and the Models inspector) now always shows whether speed metrics come from the **Inference engine** or **Spark Control** (confirmed automatically on live requests).
+
+### Changed
+- Gateway: streaming now reads chunked network buffers with monotonic (`ContinuousClock`) arrival timestamps decoupled from client write backpressure, cutting per-chunk CPU overhead on high-throughput streams.
+- Gateway & Chat: fallback decode speed now stops at the final generated token or finish chunk (excluding `[DONE]`, trailing usage chunks, and TCP close), ignores sub-20 ms TCP-coalesced bursts, and recognizes `/v1/responses` and `/v1/messages` streams.
+
+### Fixed
+- Usage: fully cached requests (0 uncached prompt tokens) no longer add their TTFT into the aggregate prefill speed denominator.
+
 ## [1.16.1] - 2026-12-04
 
 ### Added

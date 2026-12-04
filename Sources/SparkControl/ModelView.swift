@@ -127,6 +127,7 @@ struct ModelView: View {
                     Text(r.name.isEmpty ? "Untitled" : r.name).font(.system(size: 24, weight: .semibold)).tracking(-0.4)
                         .textSelection(.enabled)
                     EngineBadge(name: engine)
+                    metricsSourceBadge(r.metricsSource(engine: engine))
                     ForEach(tags(r), id: \.self) { t in
                         Text(t).font(.system(size: 12, weight: .medium)).foregroundStyle(Color(light: 0x52525B, dark: 0xC4C4CC))
                             .padding(.horizontal, 8).padding(.vertical, 3)
@@ -143,6 +144,22 @@ struct ModelView: View {
                 .foregroundStyle(phase == .stopped ? Color.text3 : color)
             }
         }
+    }
+
+    private func metricsSourceBadge(_ info: Recipe.MetricsSourceInfo) -> some View {
+        let isEngine = info.source == .engine
+        let fg = isEngine ? Color.running : Color(light: 0x52525B, dark: 0xC4C4CC)
+        let bg = isEngine ? Color.running.opacity(0.12) : Color(light: 0xF4F4F5, dark: 0x1C1C21)
+        return HStack(spacing: 5) {
+            Image(systemName: isEngine ? "gauge.with.dots.needle.67percent" : "timer")
+                .font(.system(size: 10.5, weight: .semibold))
+            Text(info.badge)
+        }
+        .font(.system(size: 12, weight: .medium))
+        .foregroundStyle(fg)
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(bg, in: RoundedRectangle(cornerRadius: .corner(6), style: .continuous))
+        .help(info.detail)
     }
 
     private func tags(_ r: Recipe) -> [String] {
@@ -405,6 +422,21 @@ struct ModelView: View {
                     NSPasteboard.general.setString(snippet, forType: .string)
                 }
                 .buttonStyle(DesignButtonStyle(prominent: false, height: 34))
+            }
+            let metrics = r.metricsSource(engine: state.engineName(r))
+            sideCard {
+                HStack(spacing: 8) {
+                    Text("Speed metrics").font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 0)
+                    Text(metrics.label)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(metrics.source == .engine ? Color.running : Color.text2)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background((metrics.source == .engine ? Color.running : Color.text3).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: .corner(5), style: .continuous))
+                }
+                Text(metrics.detail)
+                    .font(.system(size: 13)).foregroundStyle(Color.text3).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
             sideCard {
                 Text("How memory is shared").font(.system(size: 13, weight: .semibold))

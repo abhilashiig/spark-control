@@ -181,6 +181,82 @@ check(Transform.isTokenChunk(sse(#"{"choices":[{"delta":{"reasoning_content":"Hm
 check(Transform.isTokenChunk(sse(#"{"choices":[{"delta":{"content":"Hi"}}]}"#)), "content counts")
 check(Transform.isTokenChunk(sse(#"{"choices":[{"delta":{"tool_calls":[{"index":0}]}}]}"#)), "tool call counts")
 check(!Transform.isTokenChunk(sse(#"{"choices":[],"usage":{"prompt_tokens":1}}"#)) && !Transform.isTokenChunk(Data("data: [DONE]\n".utf8)), "usage/DONE aren't tokens")
+// Responses API and Anthropic SSE token detection + zero-allocation sseChunkKind
+check(Transform.isTokenChunk(sse(#"{"type":"response.output_text.delta","delta":"Hi"}"#))
+      && !Transform.isTokenChunk(sse(#"{"type":"response.output_text.done","text":"Hi"}"#))
+      && Transform.isTokenChunk(sse(#"{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}"#))
+      && Transform.isTokenChunk(sse(#"{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Hmm"}}"#))
+      && !Transform.isTokenChunk(sse(#"{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}"#)),
+      "Responses and Anthropic SSE token chunks detected accurately")
+check(Transform.sseChunkKind(sse(#"{"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}"#)) == .token
+      && Transform.sseChunkKind(sse(#"{"choices":[{"delta":{"role":"assistant","content":""},"finish_reason":null}]}"#)) == .other
+      && Transform.sseChunkKind(sse(#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#)) == .finish
+      && Transform.sseChunkKind(sse(#"{"choices":[],"usage":{"prompt_tokens":10}}"#)) == .other
+      && Transform.sseChunkKind(Data("data: [DONE]\n".utf8)) == .other
+      && Transform.sseChunkKind(sse(#"{"type":"response.output_text.delta","delta":"Hi"}"#)) == .token
+      && Transform.sseChunkKind(sse(#"{"type":"response.output_text.done","text":"Hi"}"#)) == .other
+      && Transform.sseChunkKind(sse(#"{"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":3}}}"#)) == .finish
+      && Transform.sseChunkKind(sse(#"{"type":"message_stop"}"#)) == .finish,
+      "fast sseChunkKind classifies tokens, finishes, and metadata chunks")
+
+// Split usage (Anthropic) and Responses API usage
+let anthStart = Transform.usage(["type": "message_start", "message": ["usage": ["input_tokens": 120, "cache_read_input_tokens": 80]]])
+let anthDelta = Transform.usage(["type": "message_delta", "usage": ["output_tokens": 45]])
+let anthMerged = Transform.mergeUsage(anthStart, anthDelta!)
+check(anthMerged.prompt == 120 && anthMerged.cached == 80 && anthMerged.completion == 45, "Anthropic split usage merges cleanly")
+let respUsage = Transform.usage(["type": "response.completed", "response": ["usage": ["input_tokens": 30, "output_tokens": 12, "input_tokens_details": ["cached_tokens": 10]]]])
+check(respUsage?.prompt == 30 && respUsage?.completion == 12 && respUsage?.cached == 10, "Responses API nested usage parsed")
+
+// Engine-native timing metrics (vLLM, Ollama/llama.cpp, SGLang, Ollama native ns)
+let vllmSSE = sse(#"{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":101,"prompt_tokens_details":{"cached_tokens":200}},"metrics":{"time_to_first_token_ms":200.0,"generation_time_ms":2000.0,"queue_time_ms":15.0,"mean_itl_ms":20.0,"tokens_per_second":45.9}}"#)
+let (vllmOut, vllmU, vllmM) = Transform.inspectSSE(vllmSSE, recipe: recipe, inject: true)
+check(vllmU?.prompt == 1000 && vllmU?.cached == 200 && vllmU?.completion == 101
+      && vllmM?.ttft == 0.2 && vllmM?.decodeTime == 2.0 && vllmM?.queueTime == 0.015 && vllmM?.decodeTPS == nil
+      && String(decoding: vllmOut, as: UTF8.self).contains(#""metrics""#),
+      "vLLM metrics parsed from final SSE chunk and preserved on cost injection")
+let vllmRes = Speed.resolve(usage: vllmU, engine: vllmM, gatewayTTFT: 0.9, gatewayDecodeTime: 2.8, tokenChunks: 100)
+check(vllmRes.source == .engine && vllmRes.ttft == 0.2 && vllmRes.decodeTime == 2.0 && vllmRes.queueTime == 0.015
+      && abs((vllmRes.prefillTPS ?? 0) - 4000) < 1e-6 && abs((vllmRes.decodeTPS ?? 0) - 50) < 1e-6,
+      "vLLM engine timings take precedence over gateway timings and ignore e2e tokens_per_second")
+
+let ollamaJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":500,"completion_tokens":50},"timings":{"prompt_n":100,"prompt_ms":50.0,"prompt_per_second":2000.0,"predicted_n":50,"predicted_ms":500.0,"predicted_per_second":100.0,"cache_n":400}}"#.utf8)
+let (_, ollamaU, ollamaM) = Transform.processResponse(ollamaJSON, recipe: recipe, inject: false)
+let ollamaRes = Speed.resolve(usage: ollamaU, engine: ollamaM, gatewayTTFT: nil, gatewayDecodeTime: nil, tokenChunks: 0)
+check(ollamaU?.cached == 400 && ollamaRes.source == .engine && ollamaRes.ttft == 0.05 && ollamaRes.decodeTime == 0.5
+      && ollamaRes.prefillTPS == 2000 && ollamaRes.decodeTPS == 100,
+      "Ollama/llama.cpp timings work even on non-streaming responses and supply cached tokens + exact engine speeds")
+
+let sgJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":200,"completion_tokens":21},"meta_info":{"queue_time":0.05,"prefill_latency":0.1,"e2e_latency":0.55,"cached_tokens":100}}"#.utf8)
+let (_, sgU, sgM) = Transform.processResponse(sgJSON, recipe: recipe, inject: false)
+let sgRes = Speed.resolve(usage: sgU, engine: sgM, gatewayTTFT: nil, gatewayDecodeTime: nil, tokenChunks: 0)
+check(sgU?.cached == 100 && sgRes.source == .engine && sgRes.queueTime == 0.05 && sgRes.ttft == 0.1
+      && abs((sgRes.decodeTime ?? 0) - 0.4) < 1e-9 && abs((sgRes.decodeTPS ?? 0) - 50) < 1e-6 && abs((sgRes.prefillTPS ?? 0) - 1000) < 1e-6,
+      "SGLang meta_info timings subtract queue and prefill from e2e")
+
+// Gateway fallback rejects sub-20ms coalesced bursts and <3 chunks
+let burstRes = Speed.resolve(usage: (100, 5, 0, 0), engine: nil, gatewayTTFT: 0.2, gatewayDecodeTime: 0.002, tokenChunks: 4)
+check(burstRes.source == .gateway && burstRes.ttft == 0.2 && burstRes.decodeTime == nil && burstRes.decodeTPS == nil,
+      "sub-20ms coalesced gateway bursts don't produce bogus decode spikes")
+let toolBurst = Speed.resolve(usage: (100, 40, 0, 0), engine: nil, gatewayTTFT: 1.0, gatewayDecodeTime: 0.5, tokenChunks: 2)
+check(toolBurst.source == nil && toolBurst.ttft == nil && toolBurst.decodeTime == nil,
+      "1-2 chunk buffered bursts are suppressed on gateway fallback")
+
+// Model page metrics-source indicator (observed overrides expected)
+var mVllm = Recipe(name: "V", startCommand: "vllm serve m --enable-per-request-metrics", stopCommand: "")
+check(mVllm.metricsSource(engine: "vLLM").source == .engine && !mVllm.metricsSource(engine: "vLLM").verified,
+      "vLLM with flag expects engine metrics before first request")
+mVllm.engineMetrics = false
+check(mVllm.metricsSource(engine: "vLLM").source == .app && mVllm.metricsSource(engine: "vLLM").verified,
+      "observed absence overrides expectation")
+var mTf = Recipe(name: "TF", startCommand: "tensorfold-native serve m", stopCommand: "")
+check(mTf.metricsSource(engine: "TensorFold").source == .app && !mTf.metricsSource(engine: "TensorFold").verified,
+      "TensorFold defaults to app-measured")
+mTf.engineMetrics = true
+check(mTf.metricsSource(engine: "TensorFold").source == .engine && mTf.metricsSource(engine: "TensorFold").verified,
+      "observed engine metrics upgrades badge to Engine")
+let mOllama = Recipe(name: "O", startCommand: "ollama run m", stopCommand: "")
+check(mOllama.metricsSource(engine: "Ollama").source == .engine && !mOllama.metricsSource(engine: "Ollama").verified,
+      "Ollama expects engine timings")
 
 // Speeds
 check(Speed.decode(completion: 101, decodeTime: 2) == 50, "decode = (101-1)/2s")
@@ -394,10 +470,16 @@ let vq = VLLM.model("qwen3.6-35b-a3b")!, vg = VLLM.model("gemma-4-26b-a4b")!
 let vqStart = VLLM.startCommand(vq, port: 18300, name: "qwen3.6-35b-a3b")
 check(VLLM.drafts(of: vqStart) == 3 && VLLM.context(of: vqStart) == 262_144 && vqStart.contains("-p 18300:8000")
       && vqStart.contains("--revision 1355db6a052410cfd62085d94b58866fd0f2c3c5"), "vLLM start command has port, revision, context and suggested drafts")
-let vqOld = vqStart.replacingOccurrences(of: " --enable-prompt-tokens-details", with: "")
-check(VLLM.synced(vqOld, model: vq.id).components(separatedBy: "--enable-prompt-tokens-details").count == 2
-      && VLLM.synced(vqStart, model: vq.id).components(separatedBy: "--enable-prompt-tokens-details").count == 2,
-      "vLLM commands report cached tokens, saved ones gain the flag once")
+let vqOld = vqStart
+    .replacingOccurrences(of: " --enable-prompt-tokens-details", with: "")
+    .replacingOccurrences(of: " --enable-per-request-metrics", with: "")
+check(vqStart.contains("--enable-per-request-metrics")
+      && VLLM.synced(vqOld, model: vq.id).components(separatedBy: "--enable-prompt-tokens-details").count == 2
+      && VLLM.synced(vqOld, model: vq.id).components(separatedBy: "--enable-per-request-metrics").count == 2
+      && VLLM.synced(vqStart, model: vq.id).components(separatedBy: "--enable-prompt-tokens-details").count == 2
+      && VLLM.synced(vqStart, model: vq.id).components(separatedBy: "--enable-per-request-metrics").count == 2
+      && !VLLM.synced(vqOld + " --disable-per-request-metrics", model: vq.id).contains("--enable-per-request-metrics"),
+      "vLLM commands report cached tokens and per-request metrics, saved ones gain both once, and explicit disable is kept")
 // The gateway routes by model ID only
 let byBackend = Recipe(name: "Qwen3.8-27B(MiaAI-Lab)", startCommand: "x", stopCommand: "", upstreamModel: "qwen3.8-27b")
 let byOwnID = Recipe(name: "Qwen3.8 27B", startCommand: "x", stopCommand: "", upstreamModel: "qwen3.8-27b-super")
@@ -980,14 +1062,17 @@ Store.insertRequest(entry, body: Data(#"{"model":"m"}"#.utf8))
 var finished = entry
 finished.status = 200; finished.duration = 2; finished.prompt = 7; finished.completion = 3; finished.cost = 0.5
 finished.cached = 2; finished.reasoning = 1; finished.ttft = 0.4; finished.decodeTime = 1.2
+finished.queueTime = 0.05; finished.prefillTPS = 12.5; finished.decodeTPS = 2.5; finished.timingSource = .engine
 Store.finishRequest(finished)
 Database.shared.flush()
 let listed = Store.loadRequests()
 check(listed.count == 1 && listed[0].id == entry.id && listed[0].status == 200 && listed[0].prompt == 7
-      && listed[0].thinking == "Off", "requests persist across (re)loads")
+      && listed[0].thinking == "Off" && listed[0].queueTime == 0.05 && listed[0].prefillTPS == 12.5
+      && listed[0].decodeTPS == 2.5 && listed[0].timingSource == .engine, "requests persist across (re)loads with engine metrics")
 check(Store.requestBody(entry.id) == #"{"model":"m"}"#, "a request body loads when inspected")
-check(Store.loadUsage(since: .distantPast).contains { $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" },
-      "usage totals read from the request table")
+check(Store.loadUsage(since: .distantPast).contains {
+    $0.model == "m" && $0.prompt == 7 && $0.client == "Kilo" && $0.decodeTPS == 2.5 && $0.timingSource == .engine
+}, "usage totals read engine speeds from the request table")
 check(Store.dayUsage(model: "m").requests == 1, "a model's 24h stats read from the request table")
 Store.resetUsage()
 check(Store.loadRequests().isEmpty && Store.loadUsage(since: .distantPast).isEmpty, "resetting usage clears the history")

@@ -385,13 +385,34 @@ private struct RequestDetail: View {
     private var timing: some View {
         let e = entry
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Timing").font(.system(size: 13, weight: .semibold))
+            HStack {
+                Text("Timing").font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if let src = e.timingSource {
+                    let engine = src == .engine
+                    Text(engine ? "Engine" : "Gateway")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(engine ? Color.running : Color.text3)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background((engine ? Color.running : Color.text3).opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: .corner(5), style: .continuous))
+                        .help(engine
+                              ? "Timings reported directly by the inference engine"
+                              : "Estimated from streaming chunks at Spark Control's gateway")
+                }
+            }
             TimingBar(entry: e).frame(height: 8).opacity(e.duration > 0 ? 1 : 0.3)
             HStack(alignment: .top, spacing: 0) {
                 metric("First token", e.ttft.map(Self.secs) ?? "—", swatch: TimingBar.first)
-                metric("Prefill", Speed.prefill(prompt: e.prompt, cached: e.cached ?? 0, ttft: e.ttft).map(UsageView.tps) ?? "—", swatch: nil)
-                metric("Decode", Speed.decode(completion: e.completion, decodeTime: e.decodeTime).map(UsageView.tps) ?? "—", swatch: TimingBar.decode)
+                metric("Prefill", e.effectivePrefillTPS.map(UsageView.tps) ?? "—", swatch: nil)
+                metric("Decode", e.effectiveDecodeTPS.map(UsageView.tps) ?? "—", swatch: TimingBar.decode)
                 metric("Total", e.duration > 0 ? Self.secs(e.duration) : "—", swatch: nil)
+            }
+            if let q = e.queueTime, q >= 0.005 {
+                Text("Queued \(Self.secs(q)) before scheduling")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.text3)
             }
         }
     }
@@ -559,7 +580,12 @@ private struct RequestDetail: View {
             if let err = e.error { lines.append("error: \(err)") }
             lines += ["prompt_tokens: \(e.prompt)", "cached_tokens: \(e.cached)", "reasoning_tokens: \(e.reasoning)",
                       "completion_tokens: \(e.completion)", "cost: \(e.cost.usd)"]
+            if let src = e.timingSource { lines.append("timing_source: \(src.rawValue)") }
+            if let q = e.queueTime { lines.append("queue_time: \(Self.secs(q))") }
             if let t = e.ttft { lines.append("time_to_first_token: \(Self.secs(t))") }
+            if let d = e.decodeTime { lines.append("decode_time: \(Self.secs(d))") }
+            if let p = e.effectivePrefillTPS { lines.append("prefill_tps: \(UsageView.tps(p))") }
+            if let d = e.effectiveDecodeTPS { lines.append("decode_tps: \(UsageView.tps(d))") }
             if e.duration > 0 { lines.append("duration: \(Self.secs(e.duration))") }
             return lines.joined(separator: "\n")
         case .headers:
@@ -729,9 +755,9 @@ struct UsageView: View {
         var model = ""
         var requests = 0, prompt = 0, cached = 0, completion = 0, reasoning = 0
         var cost = 0.0
-        // Speed sums cover streamed requests only.
-        var prefillTokens = 0, decodeTokens = 0
-        var ttftSum = 0.0, decodeSum = 0.0, durationSum = 0.0
+        // Token-weighted speed sums; engine-reported timings are preferred when stored.
+        var prefillTokens = 0.0, decodeTokens = 0.0
+        var ttftSum = 0.0, prefillTimeSum = 0.0, decodeSum = 0.0, durationSum = 0.0
         var ttfts: [Double] = []
 
         init(model: String = "", _ recs: [UsageRecord] = []) {
@@ -744,10 +770,19 @@ struct UsageView: View {
             completion += r.completion; reasoning += r.reasoning ?? 0; cost += r.cost
             if let t = r.ttft, t > 0 {
                 ttfts.append(t); ttftSum += t
-                prefillTokens += max(r.prompt - (r.cached ?? 0), 0)
+                if let tps = r.prefillTPS, tps > 0 {
+                    prefillTimeSum += t; prefillTokens += tps * t
+                } else {
+                    let uncached = r.prompt - (r.cached ?? 0)
+                    if uncached > 0 { prefillTimeSum += t; prefillTokens += Double(uncached) }
+                }
             }
-            if let d = r.decodeTime, d > 0, r.completion > 1 {
-                decodeSum += d; decodeTokens += r.completion - 1
+            if let d = r.decodeTime, d > 0 {
+                if let tps = r.decodeTPS, tps > 0 {
+                    decodeSum += d; decodeTokens += tps * d
+                } else if r.completion > 1 {
+                    decodeSum += d; decodeTokens += Double(r.completion - 1)
+                }
             }
         }
 
@@ -755,8 +790,8 @@ struct UsageView: View {
         var output: Int { completion - reasoning }
         var hitRate: Double? { prompt > 0 ? Double(cached) / Double(prompt) : nil }
         /// Token-weighted, so long requests count for what they are.
-        var decodeTPS: Double? { decodeSum > 0 ? Double(decodeTokens) / decodeSum : nil }
-        var prefillTPS: Double? { ttftSum > 0 && prefillTokens > 0 ? Double(prefillTokens) / ttftSum : nil }
+        var decodeTPS: Double? { decodeSum > 0 && decodeTokens > 0 ? decodeTokens / decodeSum : nil }
+        var prefillTPS: Double? { prefillTimeSum > 0 && prefillTokens > 0 ? prefillTokens / prefillTimeSum : nil }
         var avgTTFT: Double? { ttfts.isEmpty ? nil : ttftSum / Double(ttfts.count) }
         func ttftPercentile(_ p: Double) -> Double? {
             guard !ttfts.isEmpty else { return nil }
@@ -878,7 +913,7 @@ struct UsageView: View {
             ("Avg output", t.avgOutput.map { $0.compact } ?? "—"),
         ]
         let points = records.compactMap { r in
-            Speed.decode(completion: r.completion, decodeTime: r.decodeTime).map { (date: r.date, model: r.model, tps: $0) }
+            r.effectiveDecodeTPS.map { (date: r.date, model: r.model, tps: $0) }
         }
         let charted = Array(Set(points.map(\.model))).sorted()
         return VStack(alignment: .leading, spacing: 18) {
@@ -1071,10 +1106,11 @@ struct UsageView: View {
         let iso = ISO8601DateFormatter()
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
         func n(_ d: Double?) -> String { d.map { String($0) } ?? "" }
-        var csv = "date,model,client,prompt_tokens,cached_tokens,completion_tokens,reasoning_tokens,cost_usd,ttft_s,decode_s\n"
+        var csv = "date,model,client,prompt_tokens,cached_tokens,completion_tokens,reasoning_tokens,cost_usd,ttft_s,decode_s,queue_s,prefill_tps,decode_tps,timing_source\n"
         for r in records {
             csv += [iso.string(from: r.date), q(r.model), q(r.client ?? ""), String(r.prompt), String(r.cached ?? 0),
-                    String(r.completion), String(r.reasoning ?? 0), String(r.cost), n(r.ttft), n(r.decodeTime)].joined(separator: ",") + "\n"
+                    String(r.completion), String(r.reasoning ?? 0), String(r.cost), n(r.ttft), n(r.decodeTime),
+                    n(r.queueTime), n(r.effectivePrefillTPS), n(r.effectiveDecodeTPS), r.timingSource?.rawValue ?? ""].joined(separator: ",") + "\n"
         }
         do { try csv.write(to: url, atomically: true, encoding: .utf8) } catch { NSSound.beep() }
     }
@@ -1120,6 +1156,6 @@ private extension RequestEntry {
     var latencyText: String {
         guard duration > 0 else { return status == 0 ? "…" : "—" }
         let t = duration.formatted(.number.precision(.fractionLength(2))) + " s"
-        return Speed.decode(completion: completion, decodeTime: decodeTime).map { t + " · " + UsageView.tps($0) } ?? t
+        return effectiveDecodeTPS.map { t + " · " + UsageView.tps($0) } ?? t
     }
 }

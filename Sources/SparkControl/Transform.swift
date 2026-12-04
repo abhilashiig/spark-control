@@ -260,14 +260,130 @@ enum Transform {
         return t.isEmpty ? nil : String(t.prefix(60))
     }
 
+    /// Server-reported timing breakdown from an inference engine's response payload
+    /// (vLLM `metrics`, Ollama/llama.cpp `timings`, SGLang `meta_info`, or Ollama native ns fields).
+    struct EngineMetrics: Equatable {
+        /// Engine-measured TTFT (vLLM/SGLang) or pure prompt eval time (Ollama/llama.cpp), in seconds.
+        var ttft: Double?
+        /// Engine-measured pure decode duration, in seconds.
+        var decodeTime: Double?
+        /// Engine-measured scheduler queue wait, in seconds (vLLM `queue_time_ms`, SGLang `queue_time`).
+        var queueTime: Double?
+        /// Engine-computed prefill speed (tok/s) when directly reported (e.g. Ollama/llama.cpp `prompt_per_second`).
+        var prefillTPS: Double?
+        /// Engine-computed decode speed (tok/s) when directly reported (e.g. Ollama/llama.cpp `predicted_per_second`, vLLM `mean_itl_ms` fallback).
+        var decodeTPS: Double?
+        /// Cached prompt tokens from timings (e.g. llama.cpp `cache_n`, SGLang `cached_tokens`) when `usage` omitted them.
+        var cachedTokens: Int?
+
+        var hasTimings: Bool { ttft != nil || decodeTime != nil || prefillTPS != nil || decodeTPS != nil }
+    }
+
     static func usage(_ obj: [String: Any]) -> Usage? {
-        guard let u = obj["usage"] as? [String: Any] else { return nil }
+        let u = (obj["usage"] as? [String: Any])
+            ?? ((obj["response"] as? [String: Any])?["usage"] as? [String: Any])
+            ?? ((obj["message"] as? [String: Any])?["usage"] as? [String: Any])
+        guard let u else { return nil }
         let p = u["prompt_tokens"] as? Int ?? u["input_tokens"] as? Int
         let c = u["completion_tokens"] as? Int ?? u["output_tokens"] as? Int
         guard p != nil || c != nil else { return nil }
         let details = u["prompt_tokens_details"] as? [String: Any] ?? u["input_tokens_details"] as? [String: Any]
         let outDetails = u["completion_tokens_details"] as? [String: Any] ?? u["output_tokens_details"] as? [String: Any]
-        return (p ?? 0, c ?? 0, details?["cached_tokens"] as? Int ?? 0, outDetails?["reasoning_tokens"] as? Int ?? 0)
+        let cached = details?["cached_tokens"] as? Int ?? u["cache_read_input_tokens"] as? Int ?? 0
+        return (p ?? 0, c ?? 0, cached, outDetails?["reasoning_tokens"] as? Int ?? 0)
+    }
+
+    /// Combines split usage events (e.g. Anthropic's `message_start` input counts + `message_delta` output counts).
+    static func mergeUsage(_ a: Usage?, _ b: Usage) -> Usage {
+        guard let a else { return b }
+        return (b.prompt > 0 ? b.prompt : a.prompt,
+                b.completion > 0 ? b.completion : a.completion,
+                b.cached > 0 ? b.cached : a.cached,
+                b.reasoning > 0 ? b.reasoning : a.reasoning)
+    }
+
+    /// Merges non-nil engine metrics across chunks.
+    static func mergeMetrics(_ a: EngineMetrics?, _ b: EngineMetrics) -> EngineMetrics {
+        guard let a else { return b }
+        return EngineMetrics(ttft: b.ttft ?? a.ttft,
+                             decodeTime: b.decodeTime ?? a.decodeTime,
+                             queueTime: b.queueTime ?? a.queueTime,
+                             prefillTPS: b.prefillTPS ?? a.prefillTPS,
+                             decodeTPS: b.decodeTPS ?? a.decodeTPS,
+                             cachedTokens: b.cachedTokens ?? a.cachedTokens)
+    }
+
+    private static func num(_ v: Any?) -> Double? {
+        guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
+        let d = n.doubleValue
+        return d.isFinite ? d : nil
+    }
+
+    /// Reads engine-native timing metrics from a response object when present:
+    /// - vLLM (`--enable-per-request-metrics`): `metrics.{time_to_first_token_ms, generation_time_ms, queue_time_ms, mean_itl_ms}`
+    /// - Ollama / llama.cpp: `timings.{prompt_n, prompt_ms, prompt_per_second, predicted_n, predicted_ms, predicted_per_second, cache_n}`
+    /// - SGLang: `meta_info.{queue_time, prefill_latency, e2e_latency, cached_tokens}`
+    /// - Ollama native nanosecond fields: `prompt_eval_duration`, `eval_duration`
+    static func engineMetrics(_ obj: [String: Any]) -> EngineMetrics? {
+        // 1. vLLM per-request metrics (also inside Responses API `response.metrics`)
+        let metricsObj = (obj["metrics"] as? [String: Any])
+            ?? ((obj["response"] as? [String: Any])?["metrics"] as? [String: Any])
+        if let m = metricsObj {
+            let ttft = num(m["time_to_first_token_ms"]).flatMap { $0 > 0 ? $0 / 1000 : nil }
+            let gen = num(m["generation_time_ms"]).flatMap { $0 > 0 ? $0 / 1000 : nil }
+            let queue = num(m["queue_time_ms"]).flatMap { $0 >= 0 ? $0 / 1000 : nil }
+            // Do not read vLLM's `tokens_per_second`: it is end-to-end (includes prefill), not decode speed.
+            // Use `mean_itl_ms` only as a decode-speed fallback when `generation_time_ms` is absent.
+            let itlTPS = gen == nil ? num(m["mean_itl_ms"]).flatMap { $0 > 0 ? 1000 / $0 : nil } : nil
+            let out = EngineMetrics(ttft: ttft, decodeTime: gen, queueTime: queue, prefillTPS: nil, decodeTPS: itlTPS, cachedTokens: nil)
+            if out.hasTimings || out.queueTime != nil { return out }
+        }
+
+        // 2. Ollama / llama.cpp OpenAI-compatible `timings`
+        if let t = obj["timings"] as? [String: Any] {
+            let pMS = num(t["prompt_ms"]).flatMap { $0 > 0 ? $0 : nil }
+            let pN = num(t["prompt_n"]).flatMap { $0 > 0 ? $0 : nil }
+            let pTPS = num(t["prompt_per_second"]).flatMap { $0 > 0 ? $0 : nil }
+                ?? pN.flatMap { n in pMS.map { n / ($0 / 1000) } }
+            let dMS = num(t["predicted_ms"]).flatMap { $0 > 0 ? $0 : nil }
+            let dN = num(t["predicted_n"]).flatMap { $0 > 0 ? $0 : nil }
+            let dTPS = num(t["predicted_per_second"]).flatMap { $0 > 0 ? $0 : nil }
+                ?? dN.flatMap { n in dMS.map { n / ($0 / 1000) } }
+            let cacheN = (t["cache_n"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            let out = EngineMetrics(ttft: pMS.map { $0 / 1000 }, decodeTime: dMS.map { $0 / 1000 },
+                                    queueTime: nil, prefillTPS: pTPS, decodeTPS: dTPS, cachedTokens: cacheN)
+            if out.hasTimings { return out }
+        }
+
+        // 3. SGLang `meta_info` (top-level or inside choices[0])
+        let meta = (obj["meta_info"] as? [String: Any])
+            ?? ((obj["choices"] as? [[String: Any]])?.first?["meta_info"] as? [String: Any])
+        if let mi = meta {
+            let queue = num(mi["queue_time"]).flatMap { $0 >= 0 ? $0 : nil }
+            let prefill = (num(mi["prefill_latency"]) ?? num(mi["ttft"])).flatMap { $0 > 0 ? $0 : nil }
+            let e2e = num(mi["e2e_latency"]).flatMap { $0 > 0 ? $0 : nil }
+            let decode: Double? = if let e2e, let prefill {
+                { let d = e2e - (queue ?? 0) - prefill; return d > 0 ? d : nil }()
+            } else { nil }
+            let cached = (mi["cached_tokens"] as? Int).flatMap { $0 > 0 ? $0 : nil }
+            let out = EngineMetrics(ttft: prefill, decodeTime: decode, queueTime: queue,
+                                    prefillTPS: nil, decodeTPS: nil, cachedTokens: cached)
+            if out.hasTimings || out.queueTime != nil { return out }
+        }
+
+        // 4. Ollama native nanosecond fields (e.g. `/api/chat` or adapters forwarding them)
+        let pDur = num(obj["prompt_eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
+        let eDur = num(obj["eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
+        if pDur != nil || eDur != nil {
+            let pN = num(obj["prompt_eval_count"]).flatMap { $0 > 0 ? $0 : nil }
+            let eN = num(obj["eval_count"]).flatMap { $0 > 0 ? $0 : nil }
+            return EngineMetrics(ttft: pDur, decodeTime: eDur, queueTime: nil,
+                                 prefillTPS: pN.flatMap { n in pDur.map { n / $0 } },
+                                 decodeTPS: eN.flatMap { n in eDur.map { n / $0 } },
+                                 cachedTokens: nil)
+        }
+
+        return nil
     }
 
     /// Cached prompt tokens at the cache price, the rest of the prompt at the input price.
@@ -278,38 +394,213 @@ enum Transform {
         return (raw * 1e10).rounded() / 1e10 // drop float noise like 2.8820000000000002e-05
     }
 
-    /// Reads usage from a JSON response and, if asked, adds `usage.cost`. Data is nil when unchanged.
-    static func process(_ json: Data, recipe: Recipe, inject: Bool) -> (data: Data?, usage: Usage?) {
-        guard var obj = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
-              let u = usage(obj) else { return (nil, nil) }
-        guard inject, var dict = obj["usage"] as? [String: Any] else { return (nil, u) }
+    /// Reads usage and any engine-native timings from a JSON response and, if asked, adds `usage.cost`.
+    /// `data` is nil when the payload wasn't modified.
+    static func processResponse(_ json: Data, recipe: Recipe, inject: Bool) -> (data: Data?, usage: Usage?, metrics: EngineMetrics?) {
+        guard var obj = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any] else { return (nil, nil, nil) }
+        var u = usage(obj)
+        let m = engineMetrics(obj)
+        if let c = m?.cachedTokens, c > 0, let cur = u, cur.cached == 0 {
+            u = (cur.prompt, cur.completion, min(c, cur.prompt), cur.reasoning)
+        }
+        guard let u else { return (nil, nil, m) }
+        guard inject, var dict = obj["usage"] as? [String: Any] else { return (nil, u, m) }
         dict["cost"] = cost(u, recipe)
         obj["usage"] = dict
-        return (serialize(obj), u)
+        return (serialize(obj), u, m)
+    }
+
+    /// Reads usage from a JSON response and, if asked, adds `usage.cost`. Data is nil when unchanged.
+    static func process(_ json: Data, recipe: Recipe, inject: Bool) -> (data: Data?, usage: Usage?) {
+        let r = processResponse(json, recipe: recipe, inject: inject)
+        return (r.data, r.usage)
     }
 
     private static let dataPrefix = Data("data:".utf8)
-    private static let usageKey = Data("\"usage\"".utf8)
+    private static let metadataKeys = [
+        Data("\"usage\"".utf8), Data("\"metrics\"".utf8), Data("\"timings\"".utf8),
+        Data("\"meta_info\"".utf8), Data("\"eval_duration\"".utf8),
+    ]
+
+    /// One SSE line (including its newline). Fast-skips normal token lines without JSON parsing;
+    /// parses only lines carrying usage or engine-native timing fields.
+    static func inspectSSE(_ line: Data, recipe: Recipe, inject: Bool) -> (line: Data, usage: Usage?, metrics: EngineMetrics?) {
+        guard line.starts(with: dataPrefix),
+              metadataKeys.contains(where: { line.range(of: $0) != nil }) else { return (line, nil, nil) }
+        let payload = String(decoding: line.dropFirst(dataPrefix.count), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let (data, u, m) = processResponse(Data(payload.utf8), recipe: recipe, inject: inject)
+        guard let data else { return (line, u, m) }
+        return (Data("data: ".utf8) + data + Data("\n".utf8), u, m)
+    }
 
     /// One SSE line (including its newline). Only lines carrying a usage object are touched.
     static func sseLine(_ line: Data, recipe: Recipe, inject: Bool) -> (line: Data, usage: Usage?) {
-        guard line.starts(with: dataPrefix), line.range(of: usageKey) != nil else { return (line, nil) }
-        let payload = String(decoding: line.dropFirst(dataPrefix.count), as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let (data, u) = process(Data(payload.utf8), recipe: recipe, inject: inject)
-        guard let data else { return (line, u) }
-        return (Data("data: ".utf8) + data + Data("\n".utf8), u)
+        let r = inspectSSE(line, recipe: recipe, inject: inject)
+        return (r.line, r.usage)
     }
 
-    /// True for the first SSE chunk that carries generated output (text, reasoning or a tool call).
+    /// Classification of an SSE line for gateway timing without allocating JSON objects on the hot path.
+    enum SSEChunkKind: Equatable { case token, finish, other }
+
+    private static let doneMarker = [UInt8]("[DONE]".utf8)
+    private static let choicesEmpty = [UInt8]("\"choices\":[]".utf8)
+    private static let choicesEmptySpaced = [UInt8]("\"choices\": []".utf8)
+    private static let tokenStringKeys: [[UInt8]] = [
+        [UInt8]("\"content\"".utf8),
+        [UInt8]("\"reasoning_content\"".utf8),
+        [UInt8]("\"reasoning\"".utf8),
+        [UInt8]("\"thinking\"".utf8),
+        [UInt8]("\"partial_json\"".utf8),
+    ]
+    private static let textKey = [UInt8]("\"text\"".utf8)
+    private static let deltaKey = [UInt8]("\"delta\"".utf8)
+    private static let toolCallsKey = [UInt8]("\"tool_calls\"".utf8)
+    private static let finishReasonKey = [UInt8]("\"finish_reason\"".utf8)
+    private static let stopReasonKey = [UInt8]("\"stop_reason\"".utf8)
+    private static let responseDoneMarker = [UInt8](".done\"".utf8)
+    private static let responseCompletedMarker = [UInt8]("\"response.completed\"".utf8)
+    private static let messageStopMarker = [UInt8]("\"message_stop\"".utf8)
+
+    /// Zero-allocation byte scan of an SSE line to classify token chunks vs generation-finish chunks.
+    /// Used on the hot streaming path after `firstToken` is locked in so per-chunk timing adds ~nanoseconds.
+    static func sseChunkKind(_ line: Data) -> SSEChunkKind {
+        guard line.starts(with: dataPrefix) else { return .other }
+        return line.withUnsafeBytes { raw -> SSEChunkKind in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return .other }
+            let n = raw.count
+            var start = 5
+            while start < n && (base[start] == 32 || base[start] == 9) { start += 1 }
+            guard start < n, base[start] == 123 else { return .other } // must be JSON object '{' (skips [DONE])
+
+            let len = n - start
+            let buf = UnsafeBufferPointer(start: base.advanced(by: start), count: len)
+
+            // Usage-only trailing chunk (`"choices":[]`) is never a token or finish step.
+            if contains(buf, choicesEmpty) || contains(buf, choicesEmptySpaced) { return .other }
+
+            // Responses API completion / Anthropic message stop.
+            if contains(buf, responseCompletedMarker) || contains(buf, messageStopMarker) { return .finish }
+
+            // Responses API `.done` summaries carry full aggregated text after generation ended — not a token delta.
+            let isDoneEvent = contains(buf, responseDoneMarker)
+
+            for key in tokenStringKeys where hasNonEmptyJSONString(buf, key: key) { return .token }
+            if hasNonEmptyJSONArray(buf, key: toolCallsKey) { return .token }
+            // Responses API deltas have `"delta":"..."` as a plain string; Anthropic / Completions have `"text":"..."`.
+            if !isDoneEvent {
+                if hasNonEmptyJSONString(buf, key: deltaKey) { return .token }
+                if hasNonEmptyJSONString(buf, key: textKey) { return .token }
+            }
+            if hasNonEmptyJSONString(buf, key: finishReasonKey) || hasNonEmptyJSONString(buf, key: stopReasonKey) {
+                return .finish
+            }
+            return .other
+        }
+    }
+
+    private static func contains(_ hay: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
+        let m = needle.count
+        guard m > 0, hay.count >= m else { return false }
+        let limit = hay.count - m
+        let first = needle[0]
+        var i = 0
+        while i <= limit {
+            if hay[i] == first {
+                var j = 1
+                while j < m && hay[i + j] == needle[j] { j += 1 }
+                if j == m { return true }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// True if `hay` contains `key` followed by `:` and a non-empty JSON string (`"..."` where first char isn't `"`).
+    private static func hasNonEmptyJSONString(_ hay: UnsafeBufferPointer<UInt8>, key: [UInt8]) -> Bool {
+        let m = key.count
+        guard hay.count > m + 3 else { return false }
+        let limit = hay.count - m - 3
+        let first = key[0]
+        var i = 0
+        while i <= limit {
+            if hay[i] == first {
+                var j = 1
+                while j < m && hay[i + j] == key[j] { j += 1 }
+                if j == m {
+                    var k = i + m
+                    while k < hay.count && (hay[k] == 32 || hay[k] == 9) { k += 1 }
+                    if k < hay.count && hay[k] == 58 { // ':'
+                        k += 1
+                        while k < hay.count && (hay[k] == 32 || hay[k] == 9) { k += 1 }
+                        if k + 1 < hay.count && hay[k] == 34 && hay[k + 1] != 34 { return true }
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// True if `hay` contains `key` followed by `:` and a non-empty JSON array (`[...]` where first non-space isn't `]`).
+    private static func hasNonEmptyJSONArray(_ hay: UnsafeBufferPointer<UInt8>, key: [UInt8]) -> Bool {
+        let m = key.count
+        guard hay.count > m + 3 else { return false }
+        let limit = hay.count - m - 3
+        let first = key[0]
+        var i = 0
+        while i <= limit {
+            if hay[i] == first {
+                var j = 1
+                while j < m && hay[i + j] == key[j] { j += 1 }
+                if j == m {
+                    var k = i + m
+                    while k < hay.count && (hay[k] == 32 || hay[k] == 9) { k += 1 }
+                    if k < hay.count && hay[k] == 58 { // ':'
+                        k += 1
+                        while k < hay.count && (hay[k] == 32 || hay[k] == 9) { k += 1 }
+                        if k < hay.count && hay[k] == 91 { // '['
+                            k += 1
+                            while k < hay.count && (hay[k] == 32 || hay[k] == 9) { k += 1 }
+                            if k < hay.count && hay[k] != 93 { return true } // not ']'
+                        }
+                    }
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    /// True for an SSE chunk that carries generated output (text, reasoning, or a tool call)
+    /// across OpenAI Chat/Completions, OpenAI Responses API, and Anthropic Messages streams.
     static func isTokenChunk(_ line: Data) -> Bool {
         guard line.starts(with: dataPrefix),
-              let obj = (try? JSONSerialization.jsonObject(with: line.dropFirst(dataPrefix.count))) as? [String: Any],
-              let choice = (obj["choices"] as? [[String: Any]])?.first else { return false }
-        if let t = choice["text"] as? String, !t.isEmpty { return true }
-        guard let d = choice["delta"] as? [String: Any] else { return false }
-        for k in ["content", "reasoning_content", "reasoning"] { if let s = d[k] as? String, !s.isEmpty { return true } }
-        return (d["tool_calls"] as? [Any])?.isEmpty == false
+              let obj = (try? JSONSerialization.jsonObject(with: line.dropFirst(dataPrefix.count))) as? [String: Any]
+        else { return false }
+        // OpenAI Chat / Completions
+        if let choice = (obj["choices"] as? [[String: Any]])?.first {
+            if let t = choice["text"] as? String, !t.isEmpty { return true }
+            if let d = choice["delta"] as? [String: Any] {
+                for k in ["content", "reasoning_content", "reasoning"] {
+                    if let s = d[k] as? String, !s.isEmpty { return true }
+                }
+                if (d["tool_calls"] as? [Any])?.isEmpty == false { return true }
+            }
+            return false
+        }
+        // OpenAI Responses API (`response.*_delta`)
+        if let type = obj["type"] as? String {
+            if type.hasPrefix("response."), type.hasSuffix(".delta"),
+               let delta = obj["delta"] as? String, !delta.isEmpty { return true }
+            // Anthropic Messages (`content_block_delta`)
+            if type == "content_block_delta", let d = obj["delta"] as? [String: Any] {
+                for k in ["text", "thinking", "partial_json"] {
+                    if let s = d[k] as? String, !s.isEmpty { return true }
+                }
+            }
+        }
+        return false
     }
 
     /// `…/manifests/<registry>/<namespace>/<repo>/<tag>` → the name `ollama run` uses.

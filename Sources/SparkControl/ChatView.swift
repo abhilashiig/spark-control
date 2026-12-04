@@ -273,10 +273,13 @@ final class ChatStore {
             change(&chats[c].messages[m])
             contentDirty.insert(chatID) // the streaming reply's rows are rewritten by the next flush
         }
-        let start = Date()
-        var first: Date?
+        let start = ContinuousClock.now
+        var first: ContinuousClock.Instant?
+        var lastGen: ContinuousClock.Instant?
+        var tokenChunks = 0
         var completion: Int?
         var usage: Transform.Usage?
+        var engineMetrics: Transform.EngineMetrics?
         var cost = 0.0
         // Deltas land in batches: each edit re-renders the whole message.
         var pending = (text: "", thought: ""), shown = Date.distantPast
@@ -302,36 +305,52 @@ final class ChatStore {
                 if payload == "[DONE]" { break }
                 guard let obj = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any] else { continue }
                 if let u = Transform.usage(obj) {
-                    usage = u
-                    completion = u.completion
-                    cost = (obj["usage"] as? [String: Any])?["cost"] as? Double ?? 0
+                    usage = Transform.mergeUsage(usage, u)
+                    completion = usage?.completion
+                    cost = (obj["usage"] as? [String: Any])?["cost"] as? Double ?? cost
                 }
-                guard let d = (obj["choices"] as? [[String: Any]])?.first?["delta"] as? [String: Any] else { continue }
-                let text = d["content"] as? String ?? ""
-                let thought = d["reasoning_content"] as? String ?? d["reasoning"] as? String ?? ""
-                guard !text.isEmpty || !thought.isEmpty else { continue }
-                if first == nil { first = Date() }
-                pending.text += text
-                pending.thought += thought
-                if Date().timeIntervalSince(shown) > 0.05 { show() }
+                if let m = Transform.engineMetrics(obj) {
+                    engineMetrics = Transform.mergeMetrics(engineMetrics, m)
+                }
+                guard let ch = (obj["choices"] as? [[String: Any]])?.first else { continue }
+                if let d = ch["delta"] as? [String: Any] {
+                    let text = d["content"] as? String ?? ""
+                    let thought = d["reasoning_content"] as? String ?? d["reasoning"] as? String ?? ""
+                    if !text.isEmpty || !thought.isEmpty {
+                        let now = ContinuousClock.now
+                        tokenChunks += 1
+                        if first == nil { first = now }
+                        lastGen = now
+                        pending.text += text
+                        pending.thought += thought
+                        if Date().timeIntervalSince(shown) > 0.05 { show() }
+                        continue
+                    }
+                }
+                if ch["finish_reason"] is String { lastGen = ContinuousClock.now }
             }
         } catch {
             if !Task.isCancelled { edit { $0.error = error.localizedDescription } }
         }
         show()
-        let end = Date()
+        let endDate = Date()
+        let gwTTFT = first.map { start.duration(to: $0).seconds }
+        let gwDecode = first.flatMap { f in lastGen.map { f.duration(to: $0).seconds } }
+        let resolved = Speed.resolve(usage: usage, engine: engineMetrics,
+                                     gatewayTTFT: gwTTFT, gatewayDecodeTime: gwDecode, tokenChunks: tokenChunks)
         var parts: [String] = []
-        if let first, let c = completion, let tps = Speed.decode(completion: c, decodeTime: end.timeIntervalSince(first)) {
+        if let tps = resolved.decodeTPS, let c = completion {
             parts.append(UsageView.tps(tps))
             parts.append("\(c.formatted()) tokens")
         }
-        if let first { parts.append(UsageView.secs(first.timeIntervalSince(start)) + " to first token") }
+        if let ttft = resolved.ttft { parts.append(UsageView.secs(ttft) + " to first token") }
         if Task.isCancelled { parts.append("Stopped") }
         edit {
             $0.stats = parts.isEmpty ? nil : parts.joined(separator: " · ")
             $0.usage = usage.map { u in
-                UsageRecord(date: end, model: "", prompt: u.prompt, completion: u.completion, cached: u.cached, reasoning: u.reasoning,
-                            cost: cost, ttft: first.map { $0.timeIntervalSince(start) }, decodeTime: first.map { end.timeIntervalSince($0) })
+                UsageRecord(date: endDate, model: "", prompt: u.prompt, completion: u.completion, cached: u.cached, reasoning: u.reasoning,
+                            cost: cost, ttft: resolved.ttft, decodeTime: resolved.decodeTime, queueTime: resolved.queueTime,
+                            prefillTPS: resolved.prefillTPS, decodeTPS: resolved.decodeTPS, timingSource: resolved.source)
             }
         }
     }

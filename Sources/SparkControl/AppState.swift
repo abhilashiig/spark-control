@@ -156,9 +156,11 @@ final class AppState {
     @ObservationIgnored private var debounce: Task<Void, Never>?
 
     init() {
-        var loaded = Store.loadConfig()
+        let original = Store.loadConfig()
+        var loaded = original
         loaded.recipes = loaded.recipes.map { $0.migrated(defaultPort: loaded.device?.backendPort ?? 18300) }
         config = loaded
+        if loaded != original { Store.save(loaded) }
         requests = Store.loadRequests()
         showSetup = loaded.device == nil
         let g = Gateway(state: self)
@@ -1193,7 +1195,7 @@ final class AppState {
     }
 
     func finishRequest(_ id: UUID, status: Int, usage u: Transform.Usage?, recipe: Recipe, duration: Double,
-                       ttft: Double? = nil, decodeTime: Double? = nil, error: String?) {
+                       timing: Speed.Resolved = Speed.Resolved(), error: String?) {
         let cost = u.map { Transform.cost($0, recipe) } ?? 0
         if let i = requests.firstIndex(where: { $0.id == id }) {
             requests[i].status = status
@@ -1202,15 +1204,31 @@ final class AppState {
             requests[i].completion = u?.completion ?? 0
             requests[i].cached = u?.cached ?? 0
             requests[i].reasoning = u?.reasoning ?? 0
-            requests[i].ttft = ttft
-            requests[i].decodeTime = decodeTime
+            requests[i].ttft = timing.ttft
+            requests[i].decodeTime = timing.decodeTime
+            requests[i].queueTime = timing.queueTime
+            requests[i].prefillTPS = timing.prefillTPS
+            requests[i].decodeTPS = timing.decodeTPS
+            requests[i].timingSource = timing.source
             requests[i].cost = cost
             requests[i].error = error
             Store.finishRequest(requests[i])
         } else {
             // It finished after its entry left the live list; the row still needs its stats.
             Store.finishRequest(id, status: status, duration: duration, prompt: u?.prompt ?? 0, completion: u?.completion ?? 0,
-                                cached: u?.cached ?? 0, reasoning: u?.reasoning ?? 0, cost: cost, ttft: ttft, decodeTime: decodeTime, error: error)
+                                cached: u?.cached ?? 0, reasoning: u?.reasoning ?? 0, cost: cost,
+                                ttft: timing.ttft, decodeTime: timing.decodeTime, queueTime: timing.queueTime,
+                                prefillTPS: timing.prefillTPS, decodeTPS: timing.decodeTPS,
+                                timingSource: timing.source, error: error)
+        }
+        // Learn whether this model's engine reports native timings on completed generation responses and persist in DB.
+        let path = requests.first { $0.id == id }?.path ?? ""
+        if error == nil, status >= 200, status < 400, u != nil, !path.hasSuffix("/embeddings"),
+           let ri = config.recipes.firstIndex(where: { $0.id == recipe.id }) {
+            let hasEngine = timing.source == .engine
+            if config.recipes[ri].engineMetrics != hasEngine {
+                config.recipes[ri].engineMetrics = hasEngine
+            }
         }
         requestVersion += 1
     }

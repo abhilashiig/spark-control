@@ -89,9 +89,138 @@ struct GatewaySnapshot {
     var running: Set<UUID>
 }
 
+/// Chunked URLSession streaming delegate: delivers raw TCP chunks with the exact monotonic
+/// `ContinuousClock.Instant` they arrived from the Spark — eliminating per-byte `AsyncBytes`
+/// overhead and decoupling arrival timestamps from downstream client `send()` backpressure.
+private final class UpstreamStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private static let highWater = 4 << 20 // suspend upstream reads if client falls 4 MiB behind
+    private static let lowWater  = 1 << 20 // resume once drained below 1 MiB
+
+    private final class Entry {
+        let task: URLSessionDataTask
+        var responseCont: CheckedContinuation<URLResponse, Error>?
+        var streamCont: AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.Continuation?
+        var buffered = 0
+        var suspended = false
+        var ended = false
+        init(task: URLSessionDataTask) { self.task = task }
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: [Int: Entry]())
+
+    func stream(for request: URLRequest, on session: URLSession) async throws -> (
+        response: URLResponse,
+        chunks: AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>,
+        onConsumed: @Sendable (Int) -> Void
+    ) {
+        let task = session.dataTask(with: request)
+        let id = task.taskIdentifier
+        let (chunks, streamCont) = AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.makeStream()
+        let entry = Entry(task: task)
+        entry.streamCont = streamCont
+
+        lock.withLock { $0[id] = entry }
+
+        streamCont.onTermination = { [weak self] _ in
+            guard let self else { return }
+            let cancelTask = self.lock.withLock { map -> URLSessionDataTask? in
+                guard let e = map.removeValue(forKey: id) else { return nil }
+                e.ended = true
+                e.streamCont = nil
+                return e.task
+            }
+            cancelTask?.cancel()
+        }
+
+        let onConsumed: @Sendable (Int) -> Void = { [weak self] byteCount in
+            guard let self else { return }
+            let toResume = self.lock.withLock { map -> URLSessionDataTask? in
+                guard let e = map[id] else { return nil }
+                e.buffered = max(0, e.buffered - byteCount)
+                if e.suspended && e.buffered < Self.lowWater {
+                    e.suspended = false
+                    return e.task
+                }
+                return nil
+            }
+            toResume?.resume()
+        }
+
+        let response: URLResponse = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { rCont in
+                let shouldStart = self.lock.withLock { map -> Bool in
+                    guard let e = map[id], !e.ended else { return false }
+                    e.responseCont = rCont
+                    return true
+                }
+                if shouldStart { task.resume() } else { rCont.resume(throwing: CancellationError()) }
+            }
+        } onCancel: {
+            let pending = self.lock.withLock { map -> (CheckedContinuation<URLResponse, Error>?, AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.Continuation?, URLSessionDataTask)? in
+                guard let e = map.removeValue(forKey: id) else { return nil }
+                e.ended = true
+                let r = e.responseCont; e.responseCont = nil
+                let s = e.streamCont; e.streamCont = nil
+                return (r, s, e.task)
+            }
+            pending?.0?.resume(throwing: CancellationError())
+            pending?.1?.finish(throwing: CancellationError())
+            pending?.2.cancel()
+        }
+
+        return (response, chunks, onConsumed)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let rCont = lock.withLock { map -> CheckedContinuation<URLResponse, Error>? in
+            guard let e = map[dataTask.taskIdentifier], !e.ended else { return nil }
+            let c = e.responseCont; e.responseCont = nil
+            return c
+        }
+        rCont?.resume(returning: response)
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let arrival = ContinuousClock.now
+        let (sCont, shouldSuspend) = lock.withLock { map -> (AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.Continuation?, Bool) in
+            guard let e = map[dataTask.taskIdentifier], !e.ended else { return (nil, false) }
+            e.buffered += data.count
+            var suspend = false
+            if !e.suspended && e.buffered > Self.highWater {
+                e.suspended = true
+                suspend = true
+            }
+            return (e.streamCont, suspend)
+        }
+        sCont?.yield((data, arrival))
+        if shouldSuspend { dataTask.suspend() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let pending = lock.withLock { map -> (CheckedContinuation<URLResponse, Error>?, AsyncThrowingStream<(Data, ContinuousClock.Instant), Error>.Continuation?)? in
+            guard let e = map.removeValue(forKey: task.taskIdentifier) else { return nil }
+            e.ended = true
+            let r = e.responseCont; e.responseCont = nil
+            let s = e.streamCont; e.streamCont = nil
+            return (r, s)
+        }
+        if let r = pending?.0 {
+            r.resume(throwing: error ?? URLError(.badServerResponse))
+        }
+        if let error {
+            pending?.1?.finish(throwing: error)
+        } else {
+            pending?.1?.finish()
+        }
+    }
+}
+
 /// The OpenAI-compatible server clients talk to. Lives in the app; forwards to the Spark.
 final class Gateway: @unchecked Sendable {
     private let state: AppState
+    private let streamDelegate = UpstreamStreamDelegate()
     private let session: URLSession
     private var listener: NWListener?
     private let open = OSAllocatedUnfairLock(initialState: 0)
@@ -116,7 +245,7 @@ final class Gateway: @unchecked Sendable {
         c.timeoutIntervalForRequest = 900 // gap between bytes: long prompts can prefill for minutes
         c.timeoutIntervalForResource = 7200
         c.httpMaximumConnectionsPerHost = 16
-        session = URLSession(configuration: c)
+        session = URLSession(configuration: c, delegate: streamDelegate, delegateQueue: nil)
     }
 
     func start(port: Int, lan: Bool) {
@@ -241,7 +370,7 @@ final class Gateway: @unchecked Sendable {
         let entry = await state.beginRequest(method: req.method, path: path, model: recipe.apiID, client: client,
                                              userAgent: req.header("user-agent") ?? "", body: forwarded,
                                              thinking: Transform.thinkingLabel(body))
-        let started = Date()
+        let started = ContinuousClock.now
 
         var up = URLRequest(url: url)
         up.httpMethod = req.method
@@ -252,30 +381,74 @@ final class Gateway: @unchecked Sendable {
         if let k = recipe.backendKey { up.setValue("Bearer \(k)", forHTTPHeaderField: "Authorization") }
 
         var usage: Transform.Usage?
+        var engineMetrics: Transform.EngineMetrics?
         var status = 0
-        var firstToken: Date?, tokenChunks = 0
+        var firstToken: ContinuousClock.Instant?
+        var lastGen: ContinuousClock.Instant?
+        var tokenChunks = 0
         do {
             if streaming {
-                let (bytes, resp) = try await session.bytes(for: up)
+                let (resp, chunks, onConsumed) = try await streamDelegate.stream(for: up, on: session)
                 let http = resp as? HTTPURLResponse
                 status = http?.statusCode ?? 502
                 try await c.send(Self.head(status, Self.forwardHeaders(http)))
-                var line = Data(), out = Data()
-                for try await byte in bytes {
-                    line.append(byte)
-                    guard byte == 10 else { continue }
-                    if tokenChunks < 3, Transform.isTokenChunk(line) { tokenChunks += 1; if firstToken == nil { firstToken = Date() } }
-                    let (l, u) = Transform.sseLine(line, recipe: recipe, inject: s.settings.injectCost)
-                    if let u { usage = u }
-                    out.append(l)
-                    // Flush at each event boundary (blank line) so tokens arrive immediately.
-                    if line.count <= 2 || out.count > 16_384 {
-                        try await c.send(out)
-                        out.removeAll(keepingCapacity: true)
+                var lineBuf = Data(), out = Data()
+                for try await (chunk, arrival) in chunks {
+                    defer { onConsumed(chunk.count) }
+                    var pos = chunk.startIndex
+                    while pos < chunk.endIndex {
+                        if let nl = chunk[pos...].firstIndex(of: 10) {
+                            let next = chunk.index(after: nl)
+                            let line: Data
+                            if lineBuf.isEmpty {
+                                line = Data(chunk[pos..<next])
+                            } else {
+                                lineBuf.append(chunk[pos..<next])
+                                line = lineBuf
+                                lineBuf.removeAll(keepingCapacity: true)
+                            }
+                            pos = next
+
+                            if tokenChunks < 3 {
+                                if Transform.isTokenChunk(line) {
+                                    tokenChunks += 1
+                                    if firstToken == nil { firstToken = arrival }
+                                    lastGen = arrival
+                                }
+                            } else {
+                                switch Transform.sseChunkKind(line) {
+                                case .token:
+                                    tokenChunks += 1
+                                    lastGen = arrival
+                                case .finish:
+                                    lastGen = arrival
+                                case .other:
+                                    break
+                                }
+                            }
+
+                            let (l, u, m) = Transform.inspectSSE(line, recipe: recipe, inject: s.settings.injectCost)
+                            if let u { usage = Transform.mergeUsage(usage, u) }
+                            if let m { engineMetrics = Transform.mergeMetrics(engineMetrics, m) }
+                            out.append(l)
+
+                            // Flush at each event boundary (blank line) so tokens arrive immediately.
+                            if line.count <= 2 || out.count > 16_384 {
+                                try await c.send(out)
+                                out.removeAll(keepingCapacity: true)
+                            }
+                        } else {
+                            lineBuf.append(chunk[pos...])
+                            pos = chunk.endIndex
+                        }
                     }
-                    line.removeAll(keepingCapacity: true)
                 }
-                out.append(line)
+                if !lineBuf.isEmpty {
+                    let (l, u, m) = Transform.inspectSSE(lineBuf, recipe: recipe, inject: s.settings.injectCost)
+                    if let u { usage = Transform.mergeUsage(usage, u) }
+                    if let m { engineMetrics = Transform.mergeMetrics(engineMetrics, m) }
+                    out.append(l)
+                }
                 if !out.isEmpty { try await c.send(out) }
             } else {
                 let (data, resp) = try await session.data(for: up)
@@ -283,8 +456,9 @@ final class Gateway: @unchecked Sendable {
                 status = http?.statusCode ?? 502
                 var payload = data
                 if (http?.value(forHTTPHeaderField: "Content-Type") ?? "").contains("json") {
-                    let (d, u) = Transform.process(data, recipe: recipe, inject: s.settings.injectCost)
+                    let (d, u, m) = Transform.processResponse(data, recipe: recipe, inject: s.settings.injectCost)
                     usage = u
+                    engineMetrics = m
                     if let d { payload = d }
                 }
                 try await c.send(Self.head(status, Self.forwardHeaders(http) + [("Content-Length", "\(payload.count)")]) + payload)
@@ -295,17 +469,17 @@ final class Gateway: @unchecked Sendable {
                 await state.networkTrouble("a request through the gateway failed (\(error.localizedDescription))")
             }
             await state.finishRequest(entry, status: status == 0 ? 502 : status, usage: usage, recipe: recipe,
-                                      duration: Date().timeIntervalSince(started), error: error.localizedDescription)
+                                      duration: started.duration(to: ContinuousClock.now).seconds, error: error.localizedDescription)
             return
         }
-        let ended = Date()
-        // Output that arrived in one or two bursts (vLLM holds back tool calls until it can parse them) has no
-        // measurable first-token or decode time: the burst lands after generation is already done.
-        let timed = tokenChunks >= 3 ? firstToken : nil
+        let ended = ContinuousClock.now
+        let gwTTFT = firstToken.map { started.duration(to: $0).seconds }
+        let gwDecode = firstToken.flatMap { f in lastGen.map { f.duration(to: $0).seconds } }
+        let resolved = Speed.resolve(usage: usage, engine: engineMetrics,
+                                     gatewayTTFT: gwTTFT, gatewayDecodeTime: gwDecode, tokenChunks: tokenChunks)
         await state.finishRequest(entry, status: status, usage: usage, recipe: recipe,
-                                  duration: ended.timeIntervalSince(started),
-                                  ttft: timed.map { $0.timeIntervalSince(started) },
-                                  decodeTime: timed.map { ended.timeIntervalSince($0) }, error: nil)
+                                  duration: started.duration(to: ended).seconds,
+                                  timing: resolved, error: nil)
     }
 
     private func modelObject(_ r: Recipe, _ s: GatewaySnapshot) -> [String: Any] {

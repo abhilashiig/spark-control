@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.16.2] - 2026-12-04
+
 ### Added
 - vLLM: managed models now start with `--enable-per-request-metrics` (existing saved vLLM recipes pick it up automatically on launch) so vLLM returns server-side TTFT, decode time, and scheduler queue wait directly in each response.
 - Requests & Usage: when an inference engine reports native timings (vLLM `metrics`, Ollama/llama.cpp `timings`, or SGLang `meta_info`), Spark Control saves and displays those engine speeds directly — including for non-streaming requests — with an **Engine** / **Gateway** badge and queue time in the request detail pane.

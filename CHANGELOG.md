@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.16.4] - 2026-12-04
+
 ### Changed
 - vLLM: model downloads now use the Spark's local `hf` CLI when installed (using the host's network, DNS and xet cache directly) and fall back to `hf` inside the vLLM container otherwise.
 

@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.16.3] - 2026-12-04
+
 ### Added
 - TensorFold: parses TensorFold's native `tensorfold` response block (`time_to_first_token`, `prefill_seconds`, `seconds`, `tokens_per_second`) whenever returned, using engine-reported prefill and decode speeds directly.
 

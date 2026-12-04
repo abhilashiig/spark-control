@@ -71,18 +71,18 @@ enum VLLM {
               image: qwen4Image,
               suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
               parsers: qwen4Parsers,
-              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "nvfp4", "--attention-config.indexer_kv_dtype", "fp8"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 65,
-              note: "Official FP8 with images, native NVFP4 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Uses ~40 GB GPU memory plus 20.5 GB host RAM for its N-gram table. Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed."),
+              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 80,
+              note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Uses ~40 GB GPU memory plus 20.5 GB host RAM for its N-gram table. Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed."),
         // ModelOpt MIXED_PRECISION: NVFP4 routed experts + FP8 PLE N-gram table, BF16 attention/vision/MTP (~26.4 GB GPU + 20.5 GB host RAM).
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
               repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
               image: qwen4Image,
               suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
               parsers: qwen4Parsers,
-              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "nvfp4", "--attention-config.indexer_kv_dtype", "fp8"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 50,
-              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table (~26 GB GPU + 20.5 GB host RAM) with images, native NVFP4 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed."),
+              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 65,
+              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table (~26 GB GPU + 20.5 GB host RAM) with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed."),
         Model(id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B-A3B",
               repo: .init(id: "nvidia/Qwen3.6-35B-A3B-NVFP4", revision: "1355db6a052410cfd62085d94b58866fd0f2c3c5"),
               suggested: 3, parsers: qwenParsers,
@@ -263,6 +263,12 @@ enum VLLM {
             command = command.contains(" --enable-prompt-tokens-details")
                 ? command.replacingOccurrences(of: " --enable-prompt-tokens-details", with: " --enable-prompt-tokens-details --enable-per-request-metrics")
                 : command + " --enable-per-request-metrics"
+        }
+        // The Qwen4 image's NVFP4 KV cache needs CAKE kernels it doesn't ship on SM12x (GB10), so the model
+        // fails to load. FP8 needs more memory, so lift those commands to the entry's.
+        if m.runImage == qwen4Image, command.contains(" --kv-cache-dtype nvfp4") {
+            command = command.replacingOccurrences(of: " --kv-cache-dtype nvfp4", with: " --kv-cache-dtype fp8")
+            if (memoryFraction(of: command) ?? 0) * gb10Memory / 1e9 < m.memoryGB - 0.5 { command = withMemory(command, m.memoryGB) }
         }
         guard m.footprintGB != nil else { return fitted(command, m) }
         var c = command

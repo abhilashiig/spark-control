@@ -5,6 +5,21 @@ Spark Control is a native macOS SwiftUI app (Swift Package, no Xcode project). S
 - Build: `./build-app.sh` · Self-check: `./Tests/run.sh` (run it after touching Transform, Models, Remote,
   TensorFold or Benchmark).
 
+## Sizing a vLLM model's memory (`memoryGB`)
+
+A catalog entry's `memoryGB` becomes `--gpu-memory-utilization` as a fraction of `gb10Memory` (~130.6 GB).
+The GB10's memory is unified, so everything the container takes comes out of that one pool. Be lenient:
+a few spare GB cost nothing, and a tight budget fails at start.
+
+- Add up: GPU weights + anything offloaded or pinned to "host RAM" (it's the same pool, e.g. Qwen4's 20.5 GB
+  N-gram table) + MTP/drafter weights + ~5 GB for activations and CUDA graphs + the KV cache for one
+  request at `startWindow`. Then add 15–20% on top.
+- Don't size from weights alone. Qwen4 NVFP4's "~26 GB" weights plus its 20.5 GB table already use ~47 of
+  its 50 GB, which leaves almost nothing for the KV cache at 262k.
+- Leave ~15 GB for the OS, Docker and the app. Above ~110 GB, start at a smaller `startWindow` instead.
+- Once the model has run on a Spark, replace estimates with measurements: `footprintGB`, or `baseGB` +
+  `kvGBPerMillion`. Note in a comment what was measured.
+
 ## Changelog
 
 Every user-facing change (feature, fix, behaviour change) gets a line in `CHANGELOG.md` under

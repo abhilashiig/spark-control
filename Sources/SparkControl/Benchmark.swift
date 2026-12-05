@@ -260,10 +260,10 @@ def main():
         print(f"Skipping prompts past the {ctx}-token context: {', '.join(map(str, skipped))}")
     print("=" * 96)
 
-    # Past a full prefill chunk (vLLM's is 2048) and a few decode steps, so the first timed request doesn't pay for
-    # kernels the server compiles on first use; a prompt shorter than one chunk leaves them uncompiled.
+    # As long as the first timed prompt, so it doesn't pay for kernels the server compiles on first use: a prompt
+    # shorter than one prefill chunk (vLLM's default is 2048; the Qwen4 recipes use 16384) leaves them uncompiled.
     print("Warming up")
-    w, _ = builder.build(4096)
+    w, _ = builder.build(max(4096, min(pps, default=4096)))
     stream_completion(base, model, w, 32, args.timeout)
 
     print("\nSingle Request Results")

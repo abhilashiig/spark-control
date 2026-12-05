@@ -16,6 +16,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - TensorFold: Install and Update now get TensorFold's newest release, and Spark Control needs TensorFold 1.3.10 or newer. An older engine on the Spark is flagged.
 
 ### Fixed
+- Benchmark: the first prompt (32k) no longer measures low prefill and a slow time to first token on models with large prefill chunks, such as the Qwen4 recipes, so runs of the same setup agree.
 - A model's settings changed while its start waited behind another one were overwritten by the old settings when it started.
 
 ## [1.17.2] - 2026-12-05

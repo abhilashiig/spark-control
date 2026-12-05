@@ -594,6 +594,10 @@ check(words(loreToYap) == words(VLLM.withContext(vq4Yap, 262_144)) && words(yapT
       && VLLM.drafts(of: VLLM.withMode(VLLM.withDrafts(vq4Lore, 2, model: vq4.tuned(.lore)), from: .lore, to: .yap, model: vq4)) == 2
       && VLLM.items(["--a", "1", "--b", "--c", "x", "y"]) == ["--a 1", "--b", "--c x y"],
       "switching modes swaps the differing flags and back again, keeping context and drafts")
+var picked = Recipe(name: "q", startCommand: vq4Lore, stopCommand: ""); picked.vllm = vq4.id; picked.mode = .lore; picked.memoryMeasured = true
+picked.switchMode(to: .yap)
+check(picked.mode == .yap && picked.startCommand == loreToYap && picked.memoryGB != nil && !picked.memoryMeasured,
+      "picking a mode on the model page saves the mode, its command and its memory")
 // Saved before modes: Fast models join the merged entry as Lore with their command untouched, plain ones become OG,
 // ones that already gained Yap's flags are Yap, and models without modes get none
 func saved(_ id: String, _ cmd: String) -> Recipe { var r = Recipe(name: id, startCommand: cmd, stopCommand: ""); r.vllm = id; return r.migrated(defaultPort: 18300) }

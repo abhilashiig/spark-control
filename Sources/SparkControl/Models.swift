@@ -215,6 +215,15 @@ struct Recipe: Codable, Identifiable, Hashable {
 extension Recipe {
     /// Models saved by older versions: catalog models gain a drafter or flags their entry now names, and those added before
     /// several could run stop only their own server or container.
+    /// Moves a vLLM catalog model to another mode: the command's flags, and memory reset to the new mode's.
+    mutating func switchMode(to new: VLLM.Mode, total: Double = VLLM.gb10Memory) {
+        guard let base = VLLM.model(vllm), !base.modes.isEmpty, mode != new else { return }
+        startCommand = VLLM.withMode(startCommand, from: mode, to: new, model: base, total: total)
+        mode = new
+        memoryGB = VLLM.memoryFraction(of: startCommand).map { ($0 * total / 1e9).rounded() }
+        memoryMeasured = false
+    }
+
     func migrated(defaultPort: Int) -> Recipe {
         var r = self
         r.startCommand = TensorFold.addingDrafter(to: r.startCommand, model: r.tensorfold)

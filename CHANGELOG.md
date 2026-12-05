@@ -12,7 +12,11 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Changed
 - vLLM: Qwen4 35B-A3B and Qwen4 35B-A3B NVFP4 are now one entry each, with the Fast versions folded in as a mode. Models you've added keep their exact start command: a Fast one becomes Lore, a plain one OG.
+- Benchmark: a fresh look, with headline numbers and their change since the previous run, charts of prefill and decode by prompt size and by concurrent requests, and a run list you can sort from a menu. The full tables are under Details.
 - TensorFold: Install and Update now get TensorFold's newest release, and Spark Control needs TensorFold 1.3.10 or newer. An older engine on the Spark is flagged.
+
+### Fixed
+- A model's settings changed while its start waited behind another one were overwritten by the old settings when it started.
 
 ## [1.17.2] - 2026-12-05
 

@@ -715,7 +715,8 @@ final class AppState {
     }
 
     private func doStart(_ r: Recipe) async throws {
-        var r = r
+        // The recipe as saved now: a start queued behind another one must not write back an edit made meanwhile.
+        var r = config.recipes.first { $0.id == r.id } ?? r
         if let i = config.recipes.firstIndex(where: { $0.id == r.id }) {
             if let s = r.servedName, s != r.upstreamModel {
                 r.upstreamModel = s

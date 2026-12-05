@@ -76,9 +76,16 @@ enum VLLM {
         var label: String { self == .og ? "OG" : rawValue.capitalized }
         var summary: String {
             switch self {
-            case .yap: "Fastest replies. Long prompts read a little slower."
-            case .lore: "Reads long prompts fastest. Replies are slower."
-            case .og: "The published recipe, untuned."
+            case .yap: "Fastest replies"
+            case .lore: "Fastest long prompts"
+            case .og: "Published recipe"
+            }
+        }
+        var icon: String {
+            switch self {
+            case .yap: "bolt.fill"
+            case .lore: "books.vertical.fill"
+            case .og: "seal.fill"
             }
         }
     }

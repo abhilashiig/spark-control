@@ -297,7 +297,7 @@ struct ModelView: View {
             case .pricing: pricing(r)
             case .benchmark:
                 card {
-                    VStack(alignment: .leading, spacing: 12) { BenchmarkSection(recipe: r.wrappedValue) }
+                    BenchmarkSection(recipe: r.wrappedValue)
                         .textFieldStyle(.roundedBorder)
                         .padding(16)
                 }
@@ -346,7 +346,7 @@ struct ModelView: View {
             }
         }
         if let m = VLLM.model(r.wrappedValue.vllm) {
-            group("vLLM", "Changes apply at the next start. More drafts aren't always faster; run a benchmark to compare.") {
+            group("vLLM", "Changes apply at the next start.") {
                 VLLMSection(recipe: r, base: m).padding(16)
             }
         }
@@ -715,19 +715,7 @@ private struct VLLMSection: View {
         let drafts = VLLM.drafts(of: recipe.startCommand)
         VStack(alignment: .leading, spacing: 14) {
             if let mode = recipe.mode, !base.modes.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker("Mode", selection: Binding { mode } set: { new in
-                        let total = Double(state.sparkMemoryTotal)
-                        recipe.startCommand = VLLM.withMode(recipe.startCommand, from: mode, to: new, model: base, total: total)
-                        recipe.mode = new
-                        recipe.memoryGB = VLLM.memoryFraction(of: recipe.startCommand).map { ($0 * total / 1e9).rounded() }
-                        recipe.memoryMeasured = false
-                    }) {
-                        ForEach(base.modeChoices) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(mode.summary).font(.system(size: 12)).foregroundStyle(Color.text2)
-                }
+                ModeCards(recipe: $recipe, choices: base.modeChoices, selected: mode)
             }
             Picker("Context", selection: Binding { ctx } set: {
                 recipe.startCommand = VLLM.fitted(VLLM.withContext(recipe.startCommand, $0), model)
@@ -757,6 +745,77 @@ private struct VLLMSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+        }
+    }
+}
+
+/// Picks a vLLM model's mode: one card each, with what its latest benchmark in that mode measured.
+private struct ModeCards: View {
+    @Environment(AppState.self) private var state
+    @Binding var recipe: Recipe
+    let choices: [VLLM.Mode]
+    let selected: VLLM.Mode
+
+    var body: some View {
+        let runs = state.benchResults[recipe.id] ?? []
+        let running = state.phase(for: recipe) == .ready ? state.startedModes[recipe.id] : nil
+        HStack(spacing: 10) {
+            ForEach(choices) { m in
+                card(m, on: m == selected, running: m == running, run: runs.last { $0.mode == m })
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func card(_ m: VLLM.Mode, on: Bool, running: Bool, run: Benchmark.Result?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: .corner(10), style: .continuous)
+        return Button {
+            recipe.switchMode(to: m, total: Double(state.sparkMemoryTotal))
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    Image(systemName: m.icon).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(on ? Color.brand : Color.text3)
+                        .frame(width: 26, height: 26)
+                        .background((on ? Color.brand : Color.text3).opacity(0.12), in: RoundedRectangle(cornerRadius: .corner(7), style: .continuous))
+                    Spacer(minLength: 0)
+                    if running {
+                        HStack(spacing: 4) { Circle().fill(Color.running).frame(width: 6, height: 6); Text("Running") }
+                            .font(.system(size: 11, weight: .medium)).foregroundStyle(Color.running)
+                    }
+                    Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 14)).foregroundStyle(on ? Color.brand : Color.text2.opacity(0.5))
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(m.label).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.text)
+                    Text(m.summary).font(.system(size: 12)).foregroundStyle(Color.text2)
+                }
+                Spacer(minLength: 0)
+                if let run, let d = run.decode {
+                    HStack(spacing: 14) {
+                        stat(String(format: "%.0f", d), "decode")
+                        if let p = run.prefill { stat(p >= 1000 ? String(format: "%.1fk", p / 1000) : String(format: "%.0f", p), "prefill") }
+                    }
+                } else {
+                    Text("No benchmark yet").font(.system(size: 11)).foregroundStyle(Color.text2)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(on ? Color.brand.opacity(0.08) : Color.well.opacity(0.6), in: shape)
+            .overlay(shape.strokeBorder(on ? Color.brand.opacity(0.8) : Color.cardBorder, lineWidth: on ? 1.5 : 1))
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(m.label), \(m.summary)")
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    private func stat(_ v: String, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            (Text(v).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.text)
+                + Text(" t/s").font(.system(size: 11)).foregroundStyle(Color.text2)).monospacedDigit()
+            Text(label).font(.system(size: 11)).foregroundStyle(Color.text2)
         }
     }
 }

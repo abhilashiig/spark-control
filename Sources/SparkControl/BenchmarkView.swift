@@ -102,15 +102,23 @@ struct BenchmarkSection: View {
         let result = runs.last { $0.started == shown } ?? runs.last
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Benchmark").font(.system(size: 15, weight: .semibold))
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("BENCHMARK  ·  GB10").font(.system(size: 11, weight: .bold)).tracking(1.4).foregroundStyle(Color.brand)
+                    Text(recipe.name.isEmpty ? "Untitled" : recipe.name)
+                        .font(.system(size: 22, weight: .bold)).tracking(-0.5).foregroundStyle(Color.text).lineLimit(1)
+                    HStack(spacing: 8) {
                         if running {
                             ProgressView().controlSize(.small)
                             Text("Running… this can take several minutes.")
                         } else if let result {
                             Text(Self.date(result.started))
                             if let m = result.mode { ModePill(mode: m) }
+                            if let c = result.context {
+                                Text(c >= 1_048_576 && c % 1_048_576 == 0 ? "\(c / 1_048_576)M context" : "\(c / 1024)k context")
+                                    .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Color.text2.opacity(0.15), in: Capsule())
+                            }
                         } else {
                             Text("Not run yet")
                         }
@@ -416,17 +424,18 @@ private struct ResultTables: View {
     private func table(_ title: String, _ columns: [String], @ViewBuilder rows: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color.text3)
-            Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 9) {
+            Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 5) {
                 GridRow {
                     ForEach(Array(columns.enumerated()), id: \.offset) { i, c in
-                        Text(c.uppercased()).gridColumnAlignment(i == 0 ? .leading : .trailing)
+                        Text(c.uppercased()).frame(maxWidth: .infinity, alignment: i == 0 ? .leading : .trailing)
                     }
                 }
                 .font(.system(size: 10, weight: .semibold)).tracking(0.6).foregroundStyle(Color.text2)
                 rows()
             }
             .font(.system(size: 12))
-            .padding(.horizontal, 14).padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 14).padding(.vertical, 10)
             .background(Color.well.opacity(0.6), in: RoundedRectangle(cornerRadius: .corner(10), style: .continuous))
         }
     }
@@ -435,9 +444,10 @@ private struct ResultTables: View {
         Text(s).font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text)
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(Color.text2.opacity(0.15), in: Capsule())
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
-    private func key(_ s: String) -> some View { Text(s).fontWeight(.semibold).foregroundStyle(Color.text) }
-    private func dim(_ s: String) -> some View { Text(s).foregroundStyle(Color.text3) }
+    private func key(_ s: String) -> some View { Text(s).fontWeight(.semibold).foregroundStyle(Color.text).frame(maxWidth: .infinity, alignment: .trailing) }
+    private func dim(_ s: String) -> some View { Text(s).foregroundStyle(Color.text3).frame(maxWidth: .infinity, alignment: .trailing) }
     private func failed(_ s: String) -> some View {
         Text(s).foregroundStyle(Color.danger).lineLimit(2).gridCellColumns(5).gridCellAnchor(.leading)
     }
@@ -448,11 +458,11 @@ private struct ResultTables: View {
             parts.append("Skipped \(skipped.map(tokens).joined(separator: ", ")): past the \(result.context.map { $0.formatted() } ?? "")-token context.")
         }
         if !result.exactSizing { parts.append("Prompt sizes are approximate: the server has no /tokenize.") }
-        parts.append("Decode is per request for single prompts and the total across requests when concurrent. Model: \(result.model).")
+        parts.append("Decode is per request for single prompts and the total across requests when concurrent.")
         return parts.joined(separator: " ")
     }
 
-    private func tokens(_ n: Int) -> String { n >= 1024 && n % 1024 == 0 ? "\(n / 1024)k" : n.formatted() }
+    private func tokens(_ n: Int) -> String { n >= 1024 && n % 1024 == 0 ? "\(n / 1024)k" : n >= 1000 && n % 1000 == 0 ? "\(n / 1000)k" : n.formatted() }
     private func rate(_ v: Double?) -> String { v.map { "\($0.formatted(.number.precision(.fractionLength($0 < 100 ? 1 : 0)))) t/s" } ?? "–" }
     private func seconds(_ v: Double?) -> String { v.map { $0 < 10 ? String(format: "%.2f s", $0) : String(format: "%.1f s", $0) } ?? "–" }
 }

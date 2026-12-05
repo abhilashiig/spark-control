@@ -6,6 +6,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ## [Unreleased]
 
 ### Added
+- Files: a new page to move files between your Mac and the Spark. Browse the Spark's folders, drop files or folders onto the page to upload, and download anything to your Downloads folder, with progress. A copy that stopped partway resumes where it left off.
 - TensorFold: Qwen4 35B-A3B TFQ Ultra, TensorFold's near-lossless Qwen4 pack (4.5-bit experts, everything else BF16, about 63 GiB). Listed as untested until it has run on a Spark.
 
 ### Changed

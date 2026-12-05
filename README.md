@@ -110,6 +110,8 @@ Chats get a title automatically, and you can edit and resend any message.
 - **Wi-Fi:** see the networks your Spark can reach and switch it to another. You're warned first when the
   switch could cut you off (you reach it over that Wi-Fi, or over Tailscale riding on it), and a network it
   can't join sends it back to the one it was on.
+- **Files:** browse folders on the Spark, drop files or folders from your Mac onto the page to upload them, and
+  download anything to your Downloads folder. A copy that stopped partway resumes where it left off.
 - **Backup:** plug an SSD into the Spark's USB-C port and back up its Hugging Face cache and any folders you
   choose to it, into a folder named after the Spark. Only what changed is copied and nothing on the drive is
   ever deleted. A drive in another format can be erased as ext4 from the app, after you confirm. Restore any backup, even another Spark's, and pick how it merges with what's already there.

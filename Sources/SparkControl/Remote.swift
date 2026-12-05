@@ -34,6 +34,9 @@ enum SSH {
         "-o", "LogLevel=ERROR",
     ]
 
+    /// The ssh command rsync runs (`-e`): the same options and shared connection as commands. rsync splits it on spaces.
+    static let rsyncShell = (["/usr/bin/ssh"] + options + shared).joined(separator: " ")
+
     /// Closes the shared connection to `target`, e.g. after a network change left it pointing at a dead route.
     static func disconnect(_ target: String) {
         let p = Process()

@@ -1416,4 +1416,27 @@ Store.deleteChats([chatID])
 check(Store.chatMetadatas().isEmpty
       && Database.shared.scalar("SELECT COUNT(*) FROM messages") as? Int == 0, "deleting a chat cascades to its history")
 
+// Files page: listing, rsync arguments and progress.
+for (name, s) in [("files list", Transfer.listScript), ("files size", Transfer.remoteBytesScript)] {
+    let (code, out) = bash(s, syntaxOnly: true)
+    check(code == 0, "\(name) script parses: \(out)")
+}
+let fl = Transfer.parseListing("/home/me\0f\t5\t1700000000.5\tb.txt\0d\t4096\t1\t.cache\0d\t4096\t1\tZoo\0f\t1\t1\ta\tb\0f\t2\t1\t.env\0d\t9\t1\tapps\0")
+check(fl?.path == "/home/me" && fl?.entries.map(\.name) == ["apps", "Zoo", "a\tb", "b.txt", ".cache", ".env"],
+      "listing sorts folders first, hidden last, and keeps tabs in names")
+check(fl?.entries.first { $0.name == "b.txt" }?.bytes == 5 && fl?.entries.first { $0.name == "Zoo" }?.isDir == true, "listing reads size and type")
+check(Transfer.parseListing("There's no folder ~/x on the Spark") == nil && Transfer.parseListing("/\0")?.entries == [], "listing rejects errors, accepts empty folders")
+check(Transfer.parent("/home/me") == "/home" && Transfer.parent("/home") == "/" && Transfer.parent("/") == nil, "parent folder")
+check(Transfer.remote("me@spark", "/home/me/it's here") == "me@spark:'/home/me/it'\\''s here'", "remote paths are shell-quoted for the Spark")
+let ta = Transfer.arguments(sources: ["/Users/me/a b"], destination: "me@spark:'/tmp'")
+check(ta.contains("--partial") && ta.last == "me@spark:'/tmp'/" && ta[ta.firstIndex(of: "-e")! + 1].contains("ControlPath="),
+      "rsync resumes partial files, copies into the folder and shares the SSH connection")
+var tp = Transfer.Progress()
+for l in ["src/", "src/a.bin", "     1000  10%  1.00MB/s   00:00:09", "    10000 100%  1.00MB/s   00:00:00 (xfer#1, to-check=1/3)",
+          "src/sub/b.bin", "      500  50%  1.00MB/s   00:00:01"] { tp.feed(l) }
+check(tp.done == 10500 && tp.file == "b.bin", "progress adds finished files to the file in flight")
+check(Transfer.failure(["bash: line 1: rsync: command not found", "rsync error: remote command not found (code 127)"], code: 127).contains("apt install rsync")
+      && Transfer.failure(["rsync: [sender] link_stat \"/x\" failed: No such file", "rsync error: some files could not be transferred (code 23)"], code: 23).contains("link_stat")
+      && Transfer.failure([], code: 12) == "rsync stopped with code 12.", "rsync failures say what went wrong")
+
 print("All checks passed")

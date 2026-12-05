@@ -108,6 +108,8 @@ final class AppState {
     @ObservationIgnored var comfyTunnel: (process: Process, target: String)?
     /// The SSH tunnel to NVIDIA's DGX Dashboard (port 11000 on the Spark).
     @ObservationIgnored var dashboardTunnel: (process: Process, target: String)?
+    /// Copies between this Mac and the Spark from the Files page, newest first.
+    var transfers: [TransferJob] = []
     /// Shells on the Spark, open on the Terminal page.
     var terminalTabs: [TerminalTab] = []
     var terminalSelection: UUID?
@@ -177,6 +179,7 @@ final class AppState {
             MainActor.assumeIsolated {
                 if let self, self.saveTask != nil { Store.save(self.config) }
                 Database.shared.flush() // let queued writes land before the process goes
+                self?.transfers.forEach { $0.cancel() } // an rsync left running would copy on with nothing to show it
             }
         }
         Task {

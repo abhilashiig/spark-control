@@ -560,10 +560,17 @@ check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041
       "Qwen4 35B-A3B runs on its preview image with qwen4 parsers, FP8 KV cache, MTP x3 and 1M context starting at 262k")
 let vq4f = VLLM.model("qwen4-35b-a3b-fast")!, vq4fStart = VLLM.startCommand(vq4f, port: 18307, name: "qwen4-35b-a3b-fast")
 check(vq4fStart == vq4Start.replacingOccurrences(of: "qwen4-35b-a3b", with: "qwen4-35b-a3b-fast").replacingOccurrences(of: "-p 18305:", with: "-p 18307:")
-        .replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
+        .replacingOccurrences(of: " --max-model-len 262144 --gpu-memory-utilization 0.75",
+                              with: " --max-num-batched-tokens 16384 " + VLLM.qwen4FP8Speedups.joined(separator: " ") + " --max-model-len 1048576 --gpu-memory-utilization 0.54")
         .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#)
+      && vq4fStart.contains(#" --quantization-config '{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","#)
       && vq4f.repo.id == vq4.repo.id && vq4f.repo.revision == vq4.repo.revision && !vq4Start.contains("draft_lm_head"),
-      "Qwen4 35B-A3B Fast is the FP8 entry's command plus the NVFP4 drafter head and 16k batched tokens, on the same weights")
+      "Qwen4 35B-A3B Fast is the FP8 entry's command plus the NVFP4 drafter head, 16k batched tokens, triton, an FP8 trunk and the N-gram table on disk, at 1M in 70 GB")
+let vq4fOld = vq4fStart.replacingOccurrences(of: " " + VLLM.qwen4FP8Speedups.joined(separator: " "), with: ""), vq4fSynced = VLLM.synced(vq4fOld, model: vq4f.id)
+check(!vq4fOld.contains("--moe-backend") && VLLM.qwen4FP8Speedups.allSatisfy { vq4fSynced.components(separatedBy: $0).count == 2 }
+      && VLLM.synced(vq4fSynced, model: vq4f.id) == vq4fSynced && VLLM.synced(vq4fStart, model: vq4f.id) == vq4fStart
+      && !VLLM.synced(vq4Start, model: vq4.id).contains("--moe-backend"),
+      "a saved Qwen4 Fast command gains triton, the FP8 trunk and the disk N-gram table once; the plain FP8 entry doesn't")
 let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
 check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")

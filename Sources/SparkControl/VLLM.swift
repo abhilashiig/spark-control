@@ -59,6 +59,11 @@ enum VLLM {
     static let qwen4Parsers = ["--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4"]
     /// vllm/vllm-openai:qwen4 (multi-arch amd64 + arm64-cu132), pinned by digest.
     static let qwen4Image = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
+    /// Triton W8A8 for the block-FP8 experts, the BF16 projections quantized to FP8 at load, and the N-gram table left on
+    /// disk (page cache) instead of in vLLM's memory. Each is a flag and its JSON value, so saved commands can gain them.
+    static let qwen4FP8Speedups = ["--moe-backend", "triton",
+        "--quantization-config", #"'{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","re:.*\\.mlp\\.shared_expert\\.(gate_up_proj|down_proj)$":"fp8_per_channel","re:.*\\.self_attn\\.(qkv_proj|o_proj)$":"fp8_per_channel"}}'"#,
+        "--engram-config", #"'{"disk_offload":true}'"#]
     static let nemotronParsers = ["--reasoning-parser", "nemotron_v3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
 
     /// Checkpoints that fit one GB10 and carry MTP. Sources for each suggestion are in the README.
@@ -80,16 +85,22 @@ enum VLLM {
         // lm_head (read on every draft step) took decode from 36 to 45 tok/s; 16384 batched tokens lifted MTP's 2048-token
         // prefill cap, 24 s → 15 s to first token. Measured no gain: 4 drafts (41 tok/s); b12x over the default Marlin
         // kernel for the head. --moe-backend marlin decodes at 51 tok/s but takes 39 s to first token.
-        // Measured: 75.9 GiB besides the KV cache at 262k, 1.7 GiB more than the entry above.
+        // Then, from github.com/prestonlogan/Qwen4-35B-FP8-Single-DGX-Spark, A/B on a GB10 (2026-12-05): triton runs the
+        // block-FP8 experts as W8A8, fp8_per_channel quantizes the 160 BF16 GDN/attention/shared-expert projections at load,
+        // and disk_offload leaves the 20.5 GB N-gram table in page cache. Decode 44 → 56 tok/s prose, 61 → 78 code, 4 code
+        // requests 140 → 192 in all; thinking-on coding tasks with a 12k-token context 56 → 71 tok/s median (7/8 vs 6/8
+        // passed). Prefill ~20% slower: 31k tokens 5.3 → 6.1-6.6 s, 99k 17.4 → 20.3 s. Measured no gain: their DFlash2
+        // drafter (103 tok/s on short code but 38-40 at a 41k-token context, against 69-77 for this).
+        // Measured: 42.1 GiB besides the KV cache, 15.4 GB of KV per 1M-token request (49.2 GiB held 3.59M tokens at 0.75).
         Model(id: "qwen4-35b-a3b-fast", name: "Qwen4 35B-A3B Fast",
               repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
               image: qwen4Image,
               suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4""#,
               parsers: qwen4Parsers,
               flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8",
-                      "--max-num-batched-tokens", "16384"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 98, baseGB: 81.5, kvGBPerMillion: 14.55,
-              note: "The official FP8 above with an NVFP4 copy of its drafter's output layer and a larger prefill batch: about 25% faster decode (45 vs 36 tok/s on a GB10) and long prompts read a third faster, with the same output. Uses the same weights and image, so nothing new to download if that one is."),
+                      "--max-num-batched-tokens", "16384"] + qwen4FP8Speedups,
+              window: 1_048_576, memoryGB: 70, baseGB: 45.2, kvGBPerMillion: 15.4,
+              note: "The official FP8 above with Triton FP8 experts, its other layers in FP8, the N-gram table read from disk and an NVFP4 copy of its drafter's output layer: about 30% faster decode (56 vs 44 tok/s on a GB10, 78 vs 61 on code) in 70 GB for the full 1M window. Long prompts take about a fifth longer to read. Uses the same weights and image, so nothing new to download if that one is."),
         // ModelOpt MIXED_PRECISION: NVFP4 routed experts + FP8 PLE N-gram table, BF16 attention/vision/MTP (~26.4 GB GPU + 20.5 GB host RAM).
         // Measured on a GB10 (2026-12-04, 262k): 61.6 GiB besides the KV cache, 13.55 GiB KV per 1M tokens; starts at 0.62.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
@@ -298,6 +309,10 @@ enum VLLM {
         if m.runImage == qwen4Image, command.contains(" --kv-cache-dtype nvfp4") {
             command = command.replacingOccurrences(of: " --kv-cache-dtype nvfp4", with: " --kv-cache-dtype fp8")
             if (memoryFraction(of: command) ?? 0) * gb10Memory / 1e9 < m.memoryGB - 0.5 { command = withMemory(command, m.memoryGB) }
+        }
+        // Flags measured into an entry after its command was saved: added once, at the end.
+        for i in stride(from: 0, to: qwen4FP8Speedups.count, by: 2) where m.flags.contains(qwen4FP8Speedups[i]) && !command.contains(" \(qwen4FP8Speedups[i]) ") {
+            command += " \(qwen4FP8Speedups[i]) \(qwen4FP8Speedups[i + 1])"
         }
         guard m.footprintGB != nil else { return fitted(command, m) }
         var c = command

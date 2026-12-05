@@ -10,6 +10,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - TensorFold: Qwen4 35B-A3B TFQ Ultra, TensorFold's near-lossless Qwen4 pack (4.5-bit experts, everything else BF16, about 63 GiB). Listed as untested until it has run on a Spark.
 
 ### Changed
+- vLLM: Qwen4 35B-A3B Fast replies about 30% faster (56 vs 44 tok/s on prose, 78 vs 61 on code) and now starts with the full 1M-token window in 70 GB instead of 262k in 98 GB. Long prompts take about a fifth longer to read. If you've started it before, your saved command picks up the change; lower its memory to free the difference.
 - TensorFold: Install and Update now get TensorFold's newest release, and Spark Control needs TensorFold 1.3.10 or newer. An older engine on the Spark is flagged.
 
 ## [1.17.2] - 2026-12-05

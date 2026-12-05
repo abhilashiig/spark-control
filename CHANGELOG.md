@@ -7,6 +7,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Added
 - Backup: each saved backup now shows its path inside `SparkBackups` on the drive, and you can browse the drive's `SparkBackups` folder to inspect backed-up files, symlinks, and Hugging Face repos.
+- vLLM: Qwen4 35B-A3B NVFP4 Fast, the NVFP4 model tuned for the Spark: about a third faster replies (52 vs 39 tok/s on a GB10) and long prompts start a fifth sooner, with the same output. It uses the same weights as Qwen4 35B-A3B NVFP4, so there's nothing new to download if you have that one.
 
 ## [1.17.1] - 2026-12-04
 

@@ -100,6 +100,18 @@ enum VLLM {
               flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
               window: 1_048_576, startWindow: 262_144, memoryGB: 81, baseGB: 66.1, kvGBPerMillion: 14.55,
               note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table (~66 GB plus its context) with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed."),
+        // The entry above with the FP8 Fast entry's two changes, A/B on a GB10 (2026-12-05, 262k): decode at 1 request
+        // 39 → 52 tok/s prose, 53 → 70 code; at 4 requests 122 → 145 and 182 → 193 in all; 30k-word prompt 5.9 s → 4.7 s
+        // to first token. Measured 62.6 GiB besides the KV cache, 0.8 GiB more than the entry above.
+        Model(id: "qwen4-35b-a3b-nvfp4-fast", name: "Qwen4 35B-A3B NVFP4 Fast",
+              repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
+              image: qwen4Image,
+              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4""#,
+              parsers: qwen4Parsers,
+              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8",
+                      "--max-num-batched-tokens", "16384"],
+              window: 1_048_576, startWindow: 262_144, memoryGB: 81, baseGB: 67.0, kvGBPerMillion: 14.55,
+              note: "The NVFP4 above with an NVFP4 copy of its drafter's output layer and a larger prefill batch: about a third faster decode (52 vs 39 tok/s on a GB10) and long prompts start a fifth sooner, with the same output. Uses the same weights and image, so nothing new to download if that one is."),
         Model(id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B-A3B",
               repo: .init(id: "nvidia/Qwen3.6-35B-A3B-NVFP4", revision: "1355db6a052410cfd62085d94b58866fd0f2c3c5"),
               suggested: 3, parsers: qwenParsers,

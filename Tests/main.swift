@@ -557,6 +557,12 @@ check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
       && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.62,
       "RadixArk Qwen4 NVFP4 runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
+let vq4nf = VLLM.model("qwen4-35b-a3b-nvfp4-fast")!, vq4nfStart = VLLM.startCommand(vq4nf, port: 18306, name: "qwen4-35b-a3b-nvfp4")
+check(vq4nfStart.replacingOccurrences(of: "qwen4-35b-a3b-nvfp4-fast", with: "qwen4-35b-a3b-nvfp4") == vq4nStart
+        .replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
+        .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#)
+      && vq4nf.repo.id == vq4n.repo.id && vq4nf.repo.revision == vq4n.repo.revision,
+      "Qwen4 NVFP4 Fast is the NVFP4 entry's command plus the NVFP4 drafter head and 16k batched tokens, on the same weights")
 let vq4nOld = vq4nStart.replacingOccurrences(of: "--kv-cache-dtype fp8 --attention", with: "--kv-cache-dtype nvfp4 --attention")
     .replacingOccurrences(of: "--gpu-memory-utilization 0.62", with: "--gpu-memory-utilization 0.38"), vq4nSynced = VLLM.synced(vq4nOld, model: vq4n.id)
 check(vq4nOld.contains("nvfp4 --attention") && vq4nSynced.contains("--kv-cache-dtype fp8 --attention") && VLLM.memoryFraction(of: vq4nSynced) == 0.62

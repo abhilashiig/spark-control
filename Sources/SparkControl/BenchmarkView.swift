@@ -124,7 +124,6 @@ struct BenchmarkSection: View {
                 } else {
                     Button {
                         shown = nil
-                        showLog = true
                         Task { await state.runBenchmark(recipe) }
                     } label: {
                         Label("Run Benchmark", systemImage: "play.fill")
@@ -177,7 +176,6 @@ struct ModePill: View {
 private enum BenchColor {
     static let decode = Color.brand
     static let prefill = Color(light: 0x0D9488, dark: 0x5EEAD4)
-    static let grid = Color(light: 0xEDEDF0, dark: 0x1F1F23)
 }
 
 /// The run's headline numbers, each with its change against the run before it.
@@ -265,15 +263,12 @@ private struct BarChart: View {
                         }
                 }
                 .chartYAxis {
-                    AxisMarks(values: .automatic(desiredCount: 3)) { v in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(v.index == 0 ? Color.hairline : BenchColor.grid)
-                    }
+                    AxisMarks(values: [0]) { _ in AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.hairline) }
                 }
                 .chartXAxis {
                     AxisMarks { AxisValueLabel().font(.system(size: 11)).foregroundStyle(Color.text2) }
                 }
-                .chartYScale(domain: .automatic(includesZero: true))
-                .padding(.top, 14)
+                .chartYScale(domain: 0...(bars.map(\.1).max() ?? 1) * 1.18)
                 .frame(height: 120)
             }
         }

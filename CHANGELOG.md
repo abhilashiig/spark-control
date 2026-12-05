@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-05
+
 ### Added
 - Models: mark favourites with the star next to a model's name, or from its right-click menu. Favourites list first, the latest first, on the Models page, in the API's model list and in the Hermes and Pi configs (Hermes also defaults to the latest favourite).
 - Files: a new page to move files between your Mac and the Spark. Browse the Spark's folders, drop files or folders onto the page to upload, and download anything to your Downloads folder, with progress. A copy that stopped partway resumes where it left off.

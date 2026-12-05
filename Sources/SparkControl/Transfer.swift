@@ -54,10 +54,11 @@ enum Transfer {
         ["-aL", "--partial", "--progress", "-e", SSH.rsyncShell] + sources + [destination]
     }
 
-    /// `name`, or the first of `name 2`, `name 3`… (before any extension) that `taken` says is free, as Finder names copies.
-    static func freeName(_ name: String, taken: (String) -> Bool) -> String {
+    /// `name`, or the first of `name 2`, `name 3`… that `taken` says is free, as Finder names copies: before a file's
+    /// extension, at the end of a folder's name (`Qwen3.5-35B 2`).
+    static func freeName(_ name: String, isDir: Bool = false, taken: (String) -> Bool) -> String {
         guard taken(name) else { return name }
-        let ext = (name as NSString).pathExtension, base = (name as NSString).deletingPathExtension
+        let ext = isDir ? "" : (name as NSString).pathExtension, base = isDir ? name : (name as NSString).deletingPathExtension
         return (2...).lazy.map { "\(base) \($0)" + (ext.isEmpty ? "" : "." + ext) }.first { !taken($0) }!
     }
 

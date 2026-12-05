@@ -1435,7 +1435,8 @@ check(ta.first == "-aL" && Transfer.listScript.contains("find -L ") && Transfer.
       "links are copied, listed and sized as what they point to, so a Hugging Face snapshot arrives as files")
 let dlTaken: Set = ["notes.txt", "notes 2.txt", "models", "archive.tar.gz"]
 check(Transfer.freeName("notes.txt", taken: dlTaken.contains) == "notes 3.txt" && Transfer.freeName("models", taken: dlTaken.contains) == "models 2"
-      && Transfer.freeName("new.bin", taken: dlTaken.contains) == "new.bin" && Transfer.freeName("archive.tar.gz", taken: dlTaken.contains) == "archive.tar 2.gz",
+      && Transfer.freeName("new.bin", taken: dlTaken.contains) == "new.bin" && Transfer.freeName("archive.tar.gz", taken: dlTaken.contains) == "archive.tar 2.gz"
+      && Transfer.freeName("Qwen3.5-35B", isDir: true, taken: { $0 == "Qwen3.5-35B" }) == "Qwen3.5-35B 2",
       "a download never overwrites: a taken name becomes name 2, 3…")
 var tp = Transfer.Progress()
 for l in ["src/", "src/a.bin", "     1000  10%  1.00MB/s   00:00:09", "    10000 100%  1.00MB/s   00:00:00 (xfer#1, to-check=1/3)",

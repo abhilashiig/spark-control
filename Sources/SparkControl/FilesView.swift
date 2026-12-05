@@ -94,7 +94,10 @@ extension AppState {
         guard let target = sshTarget else { return }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         let path = (folder as NSString).appendingPathComponent(entry.name)
-        let local = downloads.appending(path: Transfer.freeName(entry.name) { FileManager.default.fileExists(atPath: downloads.appending(path: $0).path) })
+        // rsync names a file only once it has all of it, so another download's name counts as taken too.
+        let local = downloads.appending(path: Transfer.freeName(entry.name, isDir: entry.isDir) { name in
+            FileManager.default.fileExists(atPath: downloads.appending(path: name).path) || transfers.contains { $0.localResult?.lastPathComponent == name }
+        })
         // A folder is copied as its contents into its (possibly renamed) folder; a file straight to its name.
         let job = TransferJob(name: entry.name, upload: false, sources: [Transfer.remote(target, path) + (entry.isDir ? "/" : "")],
                               destination: local.path + (entry.isDir ? "/" : ""), total: entry.isDir ? 0 : entry.bytes, localResult: local)

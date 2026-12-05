@@ -107,6 +107,8 @@ struct Recipe: Codable, Identifiable, Hashable {
     /// Whether this model's backend has reported engine-native timing metrics (`metrics` / `timings` / `meta_info`).
     /// Learned automatically on the first completed request and persisted in the database.
     var engineMetrics: Bool?
+    /// When it was marked a favourite. Favourites list first, the latest first.
+    var favorite: Date?
 
     /// The name clients put in the `model` field.
     var apiID: String {
@@ -996,6 +998,7 @@ extension Recipe {
         modelSampling = try c.value(.modelSampling, or: d.modelSampling)
         api = try c.decodeIfPresent(String.self, forKey: .api)
         engineMetrics = try c.decodeIfPresent(Bool.self, forKey: .engineMetrics)
+        favorite = (try? c.decodeIfPresent(Date.self, forKey: .favorite)) ?? nil
     }
 }
 
@@ -1047,5 +1050,12 @@ extension Config {
         lastActive = try c.decodeIfPresent(UUID.self, forKey: .lastActive)
         gpuCap = try c.value(.gpuCap, or: false)
         tapo = try c.value(.tapo, or: TapoPlugConfig())
+    }
+}
+
+extension [Recipe] {
+    /// Favourites first, the latest first; the rest keep their order. Lists of models everywhere use it.
+    var favoritesFirst: [Recipe] {
+        filter { $0.favorite != nil }.sorted { $0.favorite! > $1.favorite! } + filter { $0.favorite == nil }
     }
 }

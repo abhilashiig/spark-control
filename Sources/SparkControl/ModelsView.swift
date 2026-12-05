@@ -147,9 +147,11 @@ struct ModelsView: View {
 
     // MARK: List
 
-    /// Running models first. Narrow windows drop Context and Speculative, then Engine and Fit.
+    /// Favourites first (the latest first), then running models. Narrow windows drop Context and Speculative, then Engine and Fit.
     private func table(_ recipes: [Recipe]) -> some View {
-        let rows = recipes.filter { state.phase(for: $0) != .stopped } + recipes.filter { state.phase(for: $0) == .stopped }
+        let rest = recipes.filter { $0.favorite == nil }
+        let rows = recipes.favoritesFirst.filter { $0.favorite != nil }
+            + rest.filter { state.phase(for: $0) != .stopped } + rest.filter { state.phase(for: $0) == .stopped }
         return VStack(spacing: 0) {
             if rows.isEmpty {
                 Text(state.config.recipes.isEmpty ? "No models yet. Download one from an engine below." : "No models match.")
@@ -198,8 +200,11 @@ struct ModelsView: View {
             HStack(spacing: 12) {
                 ModelAvatar(name: r.name, phase: p, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(r.name.isEmpty ? "Untitled" : r.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        .foregroundStyle(r.enabled ? Color.text : Color.text2)
+                    HStack(spacing: 6) {
+                        Text(r.name.isEmpty ? "Untitled" : r.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                            .foregroundStyle(r.enabled ? Color.text : Color.text2)
+                        favoriteButton(r)
+                    }
                     Text(source(r)).font(.system(size: 12)).foregroundStyle(p.isFailure ? Color.danger : Color.text2).lineLimit(1)
                 }
             }
@@ -233,11 +238,28 @@ struct ModelsView: View {
         .onTapGesture { picked = r.id }
         .contextMenu {
             if p == .ready { Button("Stop") { state.stop(r) } } else { Button("Load") { state.start(r) }.disabled(!canStart(r)) }
+            Button(r.favorite == nil ? "Add to Favourites" : "Remove from Favourites") { toggleFavorite(r) }
             Button("Settings and Benchmarks") { selection = .model(r.id) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Open Settings") { selection = .model(r.id) }
+    }
+
+    private func favoriteButton(_ r: Recipe) -> some View {
+        Button { toggleFavorite(r) } label: {
+            Image(systemName: r.favorite == nil ? "star" : "star.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(r.favorite == nil ? Color.text2.opacity(0.6) : VizColor.warning)
+        }
+        .buttonStyle(.plain)
+        .help(r.favorite == nil ? "Add to Favourites" : "Remove from Favourites")
+        .accessibilityLabel(r.favorite == nil ? "Add to Favourites" : "Remove from Favourites")
+    }
+
+    private func toggleFavorite(_ r: Recipe) {
+        guard let i = state.config.recipes.firstIndex(where: { $0.id == r.id }) else { return }
+        state.config.recipes[i].favorite = r.favorite == nil ? Date() : nil
     }
 
     @ViewBuilder private func rowAction(_ r: Recipe, _ p: Phase) -> some View {

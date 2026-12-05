@@ -1477,4 +1477,11 @@ check(Transfer.failure(["bash: line 1: rsync: command not found", "rsync error: 
       && Transfer.failure(["rsync: [sender] link_stat \"/x\" failed: No such file", "rsync error: some files could not be transferred (code 23)"], code: 23).contains("link_stat")
       && Transfer.failure([], code: 12) == "rsync stopped with code 12.", "rsync failures say what went wrong")
 
+// Favourites list first, the latest first; the rest keep their order, and the mark survives a save
+func fav(_ n: String, _ t: TimeInterval?) -> Recipe { var r = Recipe(name: n, startCommand: "", stopCommand: ""); r.favorite = t.map { Date(timeIntervalSince1970: $0) }; return r }
+let favs = [fav("a", nil), fav("b", 1), fav("c", nil), fav("d", 2)]
+let favRound = try! JSONDecoder().decode(Recipe.self, from: JSONEncoder().encode(favs[3]))
+check(favs.favoritesFirst.map(\.name) == ["d", "b", "a", "c"] && favRound.favorite == favs[3].favorite,
+      "favourites list first, the latest first, and are saved")
+
 print("All checks passed")

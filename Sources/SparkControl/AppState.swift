@@ -276,7 +276,7 @@ final class AppState {
         }
     }
 
-    var toolModels: [Recipe] { config.recipes.filter { $0.enabled && !$0.isBlank && !$0.isEmbedding } }
+    var toolModels: [Recipe] { config.recipes.filter { $0.enabled && !$0.isBlank && !$0.isEmbedding }.favoritesFirst }
 
     /// A model that makes embeddings: added here (`recipe`), or pulled with Ollama but not added yet.
     struct Embedder: Identifiable, Hashable {
@@ -1210,7 +1210,7 @@ final class AppState {
     // MARK: Gateway bookkeeping
 
     func gatewaySnapshot() -> GatewaySnapshot {
-        GatewaySnapshot(settings: config.gateway, recipes: config.recipes.filter(\.enabled),
+        GatewaySnapshot(settings: config.gateway, recipes: config.recipes.filter(\.enabled).favoritesFirst,
                         active: activeRecipe, running: Set(runningRecipes.map(\.id)))
     }
 

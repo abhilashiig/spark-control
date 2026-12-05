@@ -315,14 +315,14 @@ func bash(_ script: String, env: [String: String] = [:], syntaxOnly: Bool = fals
     p.waitUntilExit()
     return (p.terminationStatus, String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
 }
-for (name, s) in [("status", TensorFold.statusScript()), ("install", TensorFold.installScript()), ("jpeg", TensorFold.jpegScript),
+for (name, s) in [("status", TensorFold.statusScript()), ("install", TensorFold.installScript(TensorFold.minimumVersion)), ("jpeg", TensorFold.jpegScript),
                   ("uninstall", TensorFold.uninstallScript(models: TensorFold.catalog)), ("download", TensorFold.downloadScript(q27, binary: "tf")),
                   ("cancel", TensorFold.cancelScript(q27.id)), ("delete", TensorFold.deleteScript(q27)), ("key", TensorFold.apiKeyScript),
-                  ("stop", TensorFold.stopCommand(port: 18300)), ("legacy stop", TensorFold.legacyStopCommand), ("manual", TensorFold.manualSteps)] {
+                  ("stop", TensorFold.stopCommand(port: 18300)), ("legacy stop", TensorFold.legacyStopCommand), ("manual", TensorFold.manualSteps(TensorFold.minimumVersion))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
-check(TensorFold.installScript().contains("\nMCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw=\n-----END PUBLIC KEY-----\nKEY\n"),
+check(TensorFold.installScript(TensorFold.minimumVersion).contains("\nMCowBQYDK2VwAyEA80FFo6a9/NXHNX9zBV3/2tM9AbC//mShbseG74mkkGw=\n-----END PUBLIC KEY-----\nKEY\n"),
       "public key heredoc is unindented")
 
 // Status script against a fake Spark home: done, downloading, failed, absent.
@@ -363,7 +363,18 @@ func upStatus() -> TensorFold.Status { TensorFold.parseStatus(bash(TensorFold.st
 check(fakeInstall("1.2.6") == 0 && upStatus().engine == .managed(version: "1.2.6") && upStatus().previous == nil, "first install has nothing to switch back to")
 check(!upStatus().jpeg && bash(#"mkdir -p "$HOME/.local/share/spark-control/tensorfold/current/lib" && touch "$_/libturbojpeg.so.0""#,
       env: ["HOME": up.path, "PATH": "/usr/bin:/bin"]).0 == 0 && upStatus().jpeg, "status sees libjpeg-turbo beside the engine")
-check(TensorFold.installScript().contains("add_jpeg \"$A\"\n"), "install adds libjpeg-turbo before switching")
+check(TensorFold.installScript(TensorFold.minimumVersion).contains("add_jpeg \"$A\"\n"), "install adds libjpeg-turbo before switching")
+check(TensorFold.target(latest: "1.3.10") == "1.3.10" && TensorFold.target(latest: nil) == TensorFold.minimumVersion
+      && TensorFold.target(latest: "1.0.0") == TensorFold.minimumVersion
+      && TensorFold.manualSteps("1.3.10").contains("V=1.3.10\nA=tensorfold-1.3.10-linux-aarch64\n"),
+      "TensorFold installs GitHub's newest release, the minimum only when that's unknown or older")
+check(!TensorFold.meetsMinimum("tensorfold-native 1.2.6") && TensorFold.meetsMinimum("1.3.10") && TensorFold.meetsMinimum("tensorfold-native 1.3.11 (abc)")
+      && TensorFold.meetsMinimum("dev"),
+      "an engine older than the minimum is flagged; one without a version isn't")
+let tq4 = TensorFold.model("qwen4-35b-a3b-tfq-ultra")!
+check(tq4.untested && tq4.downloads.map(\.spec) == ["TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw@76b5c11840f0abd833ff81c7cdd431837a848249"]
+      && TensorFold.startCommand(tq4, binary: "tf", port: 18300).hasSuffix("--context 262144") && !TensorFold.isNewer("1.3.10", than: TensorFold.minimumVersion),
+      "Qwen4 TFQ Ultra pulls the pinned 1.3.10 release pack, starts at 262k, and the minimum engine serves it")
 check(fakeInstall("1.2.7") == 0 && fakeInstall("1.3.0") == 0 && upStatus().engine == .managed(version: "1.3.0") && upStatus().previous == "1.2.7",
       "update keeps the version it replaced")
 let engineDir = up.appending(path: ".local/share/spark-control/tensorfold").path
@@ -408,7 +419,8 @@ check(q36mlx.drafts == "MTP" && q27.drafts == "DFlash drafter" && TensorFold.mod
 
 let fnNvfp4 = TensorFold.model("qwen3.8-flash-next-nvfp4")!
 check(fnNvfp4.untested && fnNvfp4.drafts == "MTP" && !fnNvfp4.yarn && fnNvfp4.downloads.map(\.spec) == ["nvidia/Qwen3.8-Flash-Next-NVFP4@fc694b54fb0174e0913e6adf86691ef85a4ead47"]
-      && TensorFold.catalog.filter(\.untested).count == 1, "Flash Next NVFP4 is the only untested entry, with MTP and the pinned revision")
+      && TensorFold.catalog.filter(\.untested).map(\.id) == ["qwen3.8-flash-next-nvfp4", "qwen4-35b-a3b-tfq-ultra"],
+      "Flash Next NVFP4 and Qwen4 TFQ Ultra are the untested entries; Flash Next NVFP4 with MTP and the pinned revision")
 
 // A repo Hugging Face renamed: the download links the new name to the old folder and leaves that folder alone.
 let renHome = FileManager.default.temporaryDirectory.appending(path: "tf-renamed-\(getpid())")

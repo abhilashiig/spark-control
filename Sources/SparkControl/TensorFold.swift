@@ -1,14 +1,26 @@
 import Foundation
 
-/// TensorFold on the Spark: the pinned release, the models it has tested on one GB10, and the shell
+/// TensorFold on the Spark: the oldest release Spark Control works with, the models tested on one GB10, and the shell
 /// scripts that install it, download models and serve them. Everything lives in the user's home on the
 /// Spark; nothing needs sudo.
 enum TensorFold {
-    /// The release the catalog below was taken from. Bump both together.
-    static let version = "1.2.6"
+    /// The oldest release the catalog below works with. Install and Update take GitHub's newest stable release,
+    /// and fall back to this one only when GitHub can't be read.
+    static let minimumVersion = "1.3.10"
     static let platform = "linux-aarch64"
-    static func archive(_ v: String = version) -> String { "tensorfold-\(v)-\(platform)" }
-    static func releaseURL(_ v: String = version) -> String { "https://github.com/ashhart/TensorFold/releases/download/v\(v)" }
+    static func archive(_ v: String) -> String { "tensorfold-\(v)-\(platform)" }
+    static func releaseURL(_ v: String) -> String { "https://github.com/ashhart/TensorFold/releases/download/v\(v)" }
+
+    /// The version to install: the newest stable release when known and not older than the minimum.
+    static func target(latest: String?) -> String {
+        latest.flatMap { isNewer(minimumVersion, than: $0) ? nil : $0 } ?? minimumVersion
+    }
+
+    /// False only for a version that's recognisably older than the minimum, such as "tensorfold-native 1.2.5".
+    static func meetsMinimum(_ v: String) -> Bool {
+        guard let r = v.range(of: #"\d+\.\d+\.\d+"#, options: .regularExpression) else { return true }
+        return !isNewer(minimumVersion, than: String(v[r]))
+    }
     /// From packaging/runtime-trust.json. It signs each release's .sha256 file, newer releases included, so
     /// an update this key didn't sign fails before anything on the Spark changes.
     static let publicKey = """
@@ -132,6 +144,13 @@ enum TensorFold {
               repo: Repo(id: "nvidia/Qwen3.8-Flash-Next-NVFP4", revision: "fc694b54fb0174e0913e6adf86691ef85a4ead47"),
               note: "NVIDIA NVFP4 with MTP, the checkpoint blazux's vLLM recipe serves. About 73 GiB on the GPU; its n-gram table stays mapped from disk.",
               mtp: true, untested: true),
+        // TensorFold 1.3.10's release pack: routed experts at 4.5 bpw (TFP6), shared at 6, every other tensor BF16
+        // (held-out KL 0.023 against BF16). 62.7 GiB, 38 GiB of it the BF16 n-gram table. 1.3.10 checked it on an
+        // RTX 5090 only, with drafts off, and bundles its tokenizer for this revision alone.
+        Model(id: "qwen4-35b-a3b-tfq-ultra", name: "Qwen4 35B-A3B TFQ Ultra",
+              repo: Repo(id: "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw", revision: "76b5c11840f0abd833ff81c7cdd431837a848249"),
+              note: "TensorFold's near-lossless TFQ pack: 4.5-bit experts, everything else BF16. About 63 GiB, most of it the n-gram table.",
+              window: 1_048_576, startWindow: 262_144, untested: true),
         Model(id: "kolibri-1", name: "Kolibri-1 (research)",
               repo: Repo(id: "Aleph-Alpha/Kolibri-1", revision: "e52eb4627d11516b0c01de49210ab5a4e4061444"),
               note: "Block FP8, text only. A research model."),
@@ -268,7 +287,7 @@ enum TensorFold {
     /// Checks the Spark, downloads the release, verifies its checksum, the release signature over that
     /// checksum and every unpacked file, checks the new engine runs, then switches `current` to it. Until
     /// that switch the installed version is untouched; after it, that version is kept as `previous`.
-    static func installScript(_ v: String = version) -> String {
+    static func installScript(_ v: String) -> String {
         """
         set -euo pipefail
         V=\(v); A=\(archive(v)); E="\(engineDir)"
@@ -439,16 +458,16 @@ enum TensorFold {
     }
 
     /// What to run on the Spark to install it by hand.
-    static var manualSteps: String {
+    static func manualSteps(_ v: String) -> String {
         """
-        V=\(version)
-        A=\(archive())
-        U=\(releaseURL())
+        V=\(v)
+        A=\(archive(v))
+        U=\(releaseURL(v))
         curl -fLO "$U/$A.tar.gz" -fLO "$U/$A.tar.gz.sha256"
         sha256sum -c "$A.tar.gz.sha256"
         tar -xzf "$A.tar.gz"
         mkdir -p ~/.local/opt && mv "$A" ~/.local/opt/
-        echo 'export PATH="$HOME/.local/opt/\(archive())/bin:$PATH"' >> ~/.bashrc
+        echo 'export PATH="$HOME/.local/opt/\(archive(v))/bin:$PATH"' >> ~/.bashrc
         """
     }
 

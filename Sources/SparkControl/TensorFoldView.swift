@@ -45,12 +45,10 @@ extension AppState {
         }
     }
 
-    /// The version Install and Update offer: GitHub's newest stable release when it's newer than the pinned one.
-    var tfTarget: String {
-        tfLatest.flatMap { TensorFold.isNewer($0, than: TensorFold.version) ? $0 : nil } ?? TensorFold.version
-    }
+    /// The version Install and Update offer: GitHub's newest stable release, or the minimum when GitHub can't be read.
+    var tfTarget: String { TensorFold.target(latest: tfLatest) }
 
-    func tfInstall(_ v: String = TensorFold.version) async {
+    func tfInstall(_ v: String) async {
         guard !tfBusy else { return }
         tfBusy = true
         tfLog = []
@@ -594,7 +592,9 @@ private struct EngineRow: View {
                 }
             }
         } log: {
-            if case .user = state.tf.engine {
+            if let v = tooOld {
+                Text("TensorFold \(v) is older than \(TensorFold.minimumVersion), the oldest version Spark Control works with.")
+            } else if case .user = state.tf.engine {
                 Text("Installed by you; never updated or removed here.")
             } else if case .managed = state.tf.engine, !state.tf.jpeg {
                 Text("Image models refuse JPEG until libjpeg-turbo \(TensorFold.jpegVersion) is added (More → Add JPEG Support).")
@@ -602,6 +602,14 @@ private struct EngineRow: View {
         }
         .sheet(isPresented: Binding { updating != nil } set: { if !$0 { updating = nil } }) {
             if let updating { UpdateSheet(target: updating) }
+        }
+    }
+
+    /// The installed version when it's older than the minimum.
+    private var tooOld: String? {
+        switch state.tf.engine {
+        case .managed(let v), .user(_, let v): TensorFold.meetsMinimum(v) ? nil : v
+        case .none: nil
         }
     }
 
@@ -1124,8 +1132,7 @@ private struct UpdateSheet: View {
                 }
             }
             Link("All TensorFold releases on GitHub", destination: URL(string: "https://github.com/ashhart/TensorFold/releases")!)
-            Text("The current version is kept so you can switch back. Running models keep it until restarted."
-                 + (target == TensorFold.version ? "" : " Spark Control's model list was tested with \(TensorFold.version)."))
+            Text("The current version is kept so you can switch back. Running models keep it until restarted.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
@@ -1200,11 +1207,11 @@ private struct ManualSetupSheet: View {
             Text("Run these on the Spark. They download the GB10 release, check it and put tensorfold-native on your PATH. The NVIDIA driver must be R580 or newer.")
                 .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .top) {
-                Text(TensorFold.manualSteps)
+                Text(TensorFold.manualSteps(state.tfTarget))
                     .font(.callout.monospaced())
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                CopyButton(text: TensorFold.manualSteps).buttonStyle(.borderless)
+                CopyButton(text: TensorFold.manualSteps(state.tfTarget)).buttonStyle(.borderless)
             }
             .padding(10)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: .corner(8)))

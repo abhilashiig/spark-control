@@ -1428,9 +1428,15 @@ check(fl?.entries.first { $0.name == "b.txt" }?.bytes == 5 && fl?.entries.first 
 check(Transfer.parseListing("There's no folder ~/x on the Spark") == nil && Transfer.parseListing("/\0")?.entries == [], "listing rejects errors, accepts empty folders")
 check(Transfer.parent("/home/me") == "/home" && Transfer.parent("/home") == "/" && Transfer.parent("/") == nil, "parent folder")
 check(Transfer.remote("me@spark", "/home/me/it's here") == "me@spark:'/home/me/it'\\''s here'", "remote paths are shell-quoted for the Spark")
-let ta = Transfer.arguments(sources: ["/Users/me/a b"], destination: "me@spark:'/tmp'")
+let ta = Transfer.arguments(sources: ["/Users/me/a b"], destination: "me@spark:'/tmp'/")
 check(ta.contains("--partial") && ta.last == "me@spark:'/tmp'/" && ta[ta.firstIndex(of: "-e")! + 1].contains("ControlPath="),
-      "rsync resumes partial files, copies into the folder and shares the SSH connection")
+      "rsync resumes partial files and shares the SSH connection")
+check(ta.first == "-aL" && Transfer.listScript.contains("find -L ") && Transfer.remoteBytesScript.contains("du -sbL"),
+      "links are copied, listed and sized as what they point to, so a Hugging Face snapshot arrives as files")
+let dlTaken: Set = ["notes.txt", "notes 2.txt", "models", "archive.tar.gz"]
+check(Transfer.freeName("notes.txt", taken: dlTaken.contains) == "notes 3.txt" && Transfer.freeName("models", taken: dlTaken.contains) == "models 2"
+      && Transfer.freeName("new.bin", taken: dlTaken.contains) == "new.bin" && Transfer.freeName("archive.tar.gz", taken: dlTaken.contains) == "archive.tar 2.gz",
+      "a download never overwrites: a taken name becomes name 2, 3…")
 var tp = Transfer.Progress()
 for l in ["src/", "src/a.bin", "     1000  10%  1.00MB/s   00:00:09", "    10000 100%  1.00MB/s   00:00:00 (xfer#1, to-check=1/3)",
           "src/sub/b.bin", "      500  50%  1.00MB/s   00:00:01"] { tp.feed(l) }

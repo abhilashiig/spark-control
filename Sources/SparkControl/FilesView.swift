@@ -77,25 +77,27 @@ final class TransferJob: Identifiable {
 }
 
 extension AppState {
-    /// Copies Mac files and folders into `folder` on the Spark.
+    /// Copies Mac files and folders into `folder` on the Spark, replacing what has the same name.
     func upload(_ urls: [URL], to folder: String) {
         guard let target = sshTarget, !urls.isEmpty else { return }
         let name = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) items"
-        let job = TransferJob(name: name, upload: true, sources: urls.map(\.path), destination: Transfer.remote(target, folder),
+        let job = TransferJob(name: name, upload: true, sources: urls.map(\.path), destination: Transfer.remote(target, folder) + "/",
                               total: 0, remoteFolder: folder)
         transfers.insert(job, at: 0)
         job.run()
         Task.detached { let n = urls.reduce(0) { $0 + Transfer.localBytes($1) }; await MainActor.run { job.total = n } }
     }
 
-    /// Copies `entry` in `folder` on the Spark into ~/Downloads. A copy already there is updated in place, so a
-    /// download that stopped partway resumes.
+    /// Copies `entry` in `folder` on the Spark into ~/Downloads, as `name 2` when `name` is taken. Resume copies onto
+    /// that same name again, keeping what already arrived.
     func download(_ entry: Transfer.Entry, from folder: String) {
         guard let target = sshTarget else { return }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
         let path = (folder as NSString).appendingPathComponent(entry.name)
-        let job = TransferJob(name: entry.name, upload: false, sources: [Transfer.remote(target, path)], destination: downloads.path,
-                              total: entry.isDir ? 0 : entry.bytes, localResult: downloads.appending(path: entry.name))
+        let local = downloads.appending(path: Transfer.freeName(entry.name) { FileManager.default.fileExists(atPath: downloads.appending(path: $0).path) })
+        // A folder is copied as its contents into its (possibly renamed) folder; a file straight to its name.
+        let job = TransferJob(name: entry.name, upload: false, sources: [Transfer.remote(target, path) + (entry.isDir ? "/" : "")],
+                              destination: local.path + (entry.isDir ? "/" : ""), total: entry.isDir ? 0 : entry.bytes, localResult: local)
         transfers.insert(job, at: 0)
         job.run()
         guard entry.isDir else { return }
@@ -115,6 +117,8 @@ struct FilesView: View {
     @State private var typed = ""
     @State private var targeted = false
     @State private var reload = 0
+    /// Uploads waiting for a yes, as some of their names are already in the folder.
+    @State private var replacing: [URL]?
 
     var body: some View {
         let path = listing?.path
@@ -165,8 +169,8 @@ struct FilesView: View {
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let path, state.sshTarget != nil else { return false }
-            state.upload(urls.filter(\.isFileURL), to: path)
+            guard path != nil, state.sshTarget != nil else { return false }
+            upload(urls.filter(\.isFileURL))
             return true
         } isTargeted: { targeted = $0 }
         .page()
@@ -179,6 +183,11 @@ struct FilesView: View {
         .task(id: "\(state.sshTarget ?? "")|\(folder)|\(reload)") { await load() }
         // An upload into this folder shows up when it finishes.
         .onChange(of: state.transfers.filter { $0.status == .done && $0.remoteFolder == path }.count) { reload += 1 }
+        .confirmationDialog(replaceTitle, isPresented: Binding(get: { replacing != nil }, set: { if !$0 { replacing = nil } })) {
+            Button("Replace", role: .destructive) { if let urls = replacing, let path { state.upload(urls, to: path) } }
+        } message: {
+            Text("Files with the same name on the Spark are overwritten, and folders are merged.")
+        }
     }
 
     private func row(_ e: Transfer.Entry, in folder: String) -> some View {
@@ -211,8 +220,21 @@ struct FilesView: View {
         let panel = NSOpenPanel()
         (panel.canChooseFiles, panel.canChooseDirectories, panel.allowsMultipleSelection) = (true, true, true)
         panel.prompt = "Upload"
-        guard panel.runModal() == .OK, let path = listing?.path else { return }
-        state.upload(panel.urls, to: path)
+        guard panel.runModal() == .OK else { return }
+        upload(panel.urls)
+    }
+
+    /// Uploads into the folder shown, asking first when that would replace something there.
+    private func upload(_ urls: [URL]) {
+        guard let listing, !urls.isEmpty else { return }
+        let names = Set(listing.entries.map(\.name))
+        if urls.contains(where: { names.contains($0.lastPathComponent) }) { replacing = urls } else { state.upload(urls, to: listing.path) }
+    }
+
+    private var replaceTitle: String {
+        let names = Set(listing?.entries.map(\.name) ?? [])
+        let clash = (replacing ?? []).map(\.lastPathComponent).filter(names.contains)
+        return clash.count == 1 ? "Replace “\(clash[0])” on the Spark?" : "Replace \(clash.count) items on the Spark?"
     }
 
     private func load() async {

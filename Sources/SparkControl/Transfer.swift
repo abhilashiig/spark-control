@@ -13,12 +13,13 @@ enum Transfer {
     }
 
     /// `bash -c script _ PATH`, `~` allowed. Prints the folder's absolute path, then one `type\tsize\tmtime\tname`
-    /// record per entry (links by their target's type), all NUL-terminated so any name survives.
+    /// record per entry, all NUL-terminated so any name survives. Links show as what they point to (`-L`), as copies take
+    /// their contents.
     static let listScript = #"""
     p=$1; case $p in "~") p=$HOME ;; "~/"*) p=$HOME/${p#"~/"} ;; esac
     cd -- "$p" 2>/dev/null || { echo "There's no folder $1 on the Spark, or it can't be opened."; exit 1; }
     printf '%s\0' "$PWD"
-    find . -mindepth 1 -maxdepth 1 -printf '%Y\t%s\t%T@\t%f\0' 2>/dev/null | head -z -n 5000
+    find -L . -mindepth 1 -maxdepth 1 -printf '%y\t%s\t%T@\t%f\0' 2>/dev/null | head -z -n 5000
     """#
 
     static func parseListing(_ output: String) -> (path: String, entries: [Entry])? {
@@ -46,11 +47,18 @@ enum Transfer {
     /// rsync's address for a path on the Spark. openrsync hands remote paths to the Spark's shell, so they're quoted.
     static func remote(_ target: String, _ path: String) -> String { target + ":" + SSH.quote(path) }
 
-    /// Copies `sources` (local paths, or `remote(…)` addresses) into the folder `destination`. A source folder
-    /// without a trailing slash is copied as itself, so it lands as `destination/name`.
+    /// rsync's arguments to copy `sources` (local paths, or `remote(…)` addresses) to `destination`, as rsync reads
+    /// them: into it when it ends in `/`, a source folder ending in `/` as its contents. Links are copied as what they
+    /// point to (`-L`): a Hugging Face snapshot is all links into ../../blobs, which kept as links would arrive dead.
     static func arguments(sources: [String], destination: String) -> [String] {
-        ["-a", "--partial", "--progress", "-e", SSH.rsyncShell] + sources
-            + [destination.hasSuffix("/") ? destination : destination + "/"]
+        ["-aL", "--partial", "--progress", "-e", SSH.rsyncShell] + sources + [destination]
+    }
+
+    /// `name`, or the first of `name 2`, `name 3`… (before any extension) that `taken` says is free, as Finder names copies.
+    static func freeName(_ name: String, taken: (String) -> Bool) -> String {
+        guard taken(name) else { return name }
+        let ext = (name as NSString).pathExtension, base = (name as NSString).deletingPathExtension
+        return (2...).lazy.map { "\(base) \($0)" + (ext.isEmpty ? "" : "." + ext) }.first { !taken($0) }!
     }
 
     /// Bytes copied so far, from rsync's `--progress` output: each file's bytes climb on one line (rewritten with
@@ -71,11 +79,12 @@ enum Transfer {
         }
     }
 
-    /// Bytes under a local file or folder, as rsync will count them (regular files only, links not followed).
+    /// Bytes under a local file or folder, about as rsync -L counts them. ponytail: links to folders aren't
+    /// followed, so a folder of them reads low and its progress bar stops short; the copy itself is complete.
     static func localBytes(_ url: URL) -> Int64 {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
         func size(_ u: URL) -> Int64 {
-            guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { return 0 }
+            guard let v = try? u.resolvingSymlinksInPath().resourceValues(forKeys: Set(keys)), v.isRegularFile == true else { return 0 }
             return Int64(v.fileSize ?? 0)
         }
         guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys) else { return size(url) }
@@ -83,7 +92,7 @@ enum Transfer {
     }
 
     /// `bash -c script _ PATH`: apparent bytes under PATH on the Spark.
-    static let remoteBytesScript = #"du -sb -- "$1" 2>/dev/null | cut -f1"#
+    static let remoteBytesScript = #"du -sbL -- "$1" 2>/dev/null | cut -f1"#
 
     /// The line to show when rsync fails: what it said last, or what to do when the Spark has no rsync.
     static func failure(_ errors: [String], code: Int32) -> String {

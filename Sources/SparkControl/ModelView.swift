@@ -347,7 +347,7 @@ struct ModelView: View {
         }
         if let m = VLLM.model(r.wrappedValue.vllm) {
             group("vLLM", "Changes apply at the next start. More drafts aren't always faster; run a benchmark to compare.") {
-                VLLMSection(recipe: r, model: m).padding(16)
+                VLLMSection(recipe: r, base: m).padding(16)
             }
         }
     }
@@ -702,16 +702,33 @@ private struct TensorFoldSection: View {
     }
 }
 
-/// Context window and MTP drafts for vLLM catalog models, kept in the start command's flags.
+/// Mode, context window and MTP drafts for vLLM catalog models, kept in the start command's flags.
 private struct VLLMSection: View {
+    @Environment(AppState.self) private var state
     @Binding var recipe: Recipe
-    let model: VLLM.Model
+    let base: VLLM.Model
 
     var body: some View {
+        let model = base.tuned(recipe.mode)
         let ctx = VLLM.context(of: recipe.startCommand) ?? model.window
         let options = VLLM.contextOptions(model)
         let drafts = VLLM.drafts(of: recipe.startCommand)
         VStack(alignment: .leading, spacing: 14) {
+            if let mode = recipe.mode, !base.modes.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Mode", selection: Binding { mode } set: { new in
+                        let total = Double(state.sparkMemoryTotal)
+                        recipe.startCommand = VLLM.withMode(recipe.startCommand, from: mode, to: new, model: base, total: total)
+                        recipe.mode = new
+                        recipe.memoryGB = VLLM.memoryFraction(of: recipe.startCommand).map { ($0 * total / 1e9).rounded() }
+                        recipe.memoryMeasured = false
+                    }) {
+                        ForEach(base.modeChoices) { Text($0.label).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(mode.summary).font(.system(size: 12)).foregroundStyle(Color.text2)
+                }
+            }
             Picker("Context", selection: Binding { ctx } set: {
                 recipe.startCommand = VLLM.fitted(VLLM.withContext(recipe.startCommand, $0), model)
             }) {

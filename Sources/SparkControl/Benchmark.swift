@@ -36,6 +36,8 @@ enum Benchmark {
         var single: [Single]
         var batch: [Batch]
         var batchPp: Int?
+        /// The mode the model ran in, for models with modes.
+        var mode: VLLM.Mode?
     }
 
     static let marker = "__SPARK_BENCH_RESULT__"

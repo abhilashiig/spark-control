@@ -84,6 +84,8 @@ struct Recipe: Codable, Identifiable, Hashable {
     var tensorfold: String?
     /// Set for models added from the vLLM catalog: the catalog id.
     var vllm: String?
+    /// How a vLLM catalog model with modes runs; its start command carries that mode's flags.
+    var mode: VLLM.Mode?
     /// Memory it needs while running, in GB: set on its page, or measured on a start (`memoryMeasured`).
     /// Decides what else can run beside it.
     var memoryGB: Double?
@@ -217,7 +219,12 @@ extension Recipe {
         var r = self
         r.startCommand = TensorFold.addingDrafter(to: r.startCommand, model: r.tensorfold)
         r.startCommand = TensorFold.addingVision(to: r.startCommand, model: r.tensorfold, images: r.images)
-        r.startCommand = VLLM.synced(r.startCommand, model: r.vllm)
+        // Saved before modes: the mode its command already runs in, then off a retired entry onto the one it joined.
+        if r.mode == nil, let legacy = VLLM.legacyMode(r.vllm) {
+            r.mode = r.startCommand.contains(" --engram-config ") ? .yap : legacy
+        }
+        if let to = VLLM.retired[r.vllm ?? ""] { r.vllm = to.id }
+        r.startCommand = VLLM.synced(r.startCommand, model: r.vllm, mode: r.mode)
         if r.tensorfold != nil, r.stopCommand == TensorFold.legacyStopCommand {
             r.stopCommand = TensorFold.stopCommand(port: r.port ?? defaultPort)
         }
@@ -969,6 +976,7 @@ extension Recipe {
         rules = try c.value(.rules, or: d.rules)
         tensorfold = try c.decodeIfPresent(String.self, forKey: .tensorfold)
         vllm = try c.decodeIfPresent(String.self, forKey: .vllm)
+        mode = (try? c.decodeIfPresent(VLLM.Mode.self, forKey: .mode)) ?? nil
         memoryGB = try c.decodeIfPresent(Double.self, forKey: .memoryGB)
         memoryMeasured = try c.value(.memoryMeasured, or: d.memoryMeasured)
         backendKey = try c.decodeIfPresent(String.self, forKey: .backendKey)

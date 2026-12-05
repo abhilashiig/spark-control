@@ -548,45 +548,65 @@ check(viStart.contains(vi.image! + " thinkingmachines/Inkling-2-Mini") && !viSta
       && VLLM.downloadScript(vi).contains("docker pull " + vi.image!) && VLLM.deleteScript(vi).contains("docker rmi " + vi.image!)
       && VLLM.statusLines.contains("IMG='" + vi.image! + "' m 'vllm-inkling-2-mini'") && !VLLM.downloadScript(vg).contains("docker pull"),
       "Inkling runs, downloads and deletes with its own image; other models use the shared one")
-let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4, port: 18305, name: "qwen4-35b-a3b")
+let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
 check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041fcd017a5608bd83bb65388757919d029c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")
-      && vq4Start.contains("--trust-remote-code --disable-flashinfer-autotune --kv-cache-dtype fp8 --attention-config.indexer_kv_dtype fp8")
-      && vq4Start.contains(#"'{"method":"mtp","index_share_for_mtp_iteration":true,"num_speculative_tokens":3}'"#)
-      && VLLM.drafts(of: vq4Start) == 3 && VLLM.context(of: vq4Start) == 262_144
-      && VLLM.contextOptions(vq4) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
+      && vq4Start.contains("--trust-remote-code --disable-flashinfer-autotune --kv-cache-dtype fp8 --attention-config.indexer_kv_dtype fp8 --max-model-len 262144 --gpu-memory-utilization 0.75")
+      && vq4Start.hasSuffix(#" --speculative-config '{"method":"mtp","index_share_for_mtp_iteration":true,"num_speculative_tokens":3}'"#)
+      && VLLM.drafts(of: vq4Start) == 3 && VLLM.contextOptions(vq4) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
       && VLLM.downloadScript(vq4).contains("docker pull " + vq4.image!) && VLLM.deleteScript(vq4).contains("docker rmi " + vq4.image!)
       && VLLM.statusLines.contains("IMG='" + vq4.image! + "' m 'vllm-qwen4-35b-a3b'"),
-      "Qwen4 35B-A3B runs on its preview image with qwen4 parsers, FP8 KV cache, MTP x3 and 1M context starting at 262k")
-let vq4f = VLLM.model("qwen4-35b-a3b-fast")!, vq4fStart = VLLM.startCommand(vq4f, port: 18307, name: "qwen4-35b-a3b-fast")
-check(vq4fStart == vq4Start.replacingOccurrences(of: "qwen4-35b-a3b", with: "qwen4-35b-a3b-fast").replacingOccurrences(of: "-p 18305:", with: "-p 18307:")
-        .replacingOccurrences(of: " --max-model-len 262144 --gpu-memory-utilization 0.75",
-                              with: " --max-num-batched-tokens 16384 " + VLLM.qwen4FP8Speedups.joined(separator: " ") + " --max-model-len 1048576 --gpu-memory-utilization 0.54")
-        .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#)
-      && vq4fStart.contains(#" --quantization-config '{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","#)
-      && vq4f.repo.id == vq4.repo.id && vq4f.repo.revision == vq4.repo.revision && !vq4Start.contains("draft_lm_head"),
-      "Qwen4 35B-A3B Fast is the FP8 entry's command plus the NVFP4 drafter head, 16k batched tokens, triton, an FP8 trunk and the N-gram table on disk, at 1M in 70 GB")
-let vq4fOld = vq4fStart.replacingOccurrences(of: " " + VLLM.qwen4FP8Speedups.joined(separator: " "), with: ""), vq4fSynced = VLLM.synced(vq4fOld, model: vq4f.id)
-check(!vq4fOld.contains("--moe-backend") && VLLM.qwen4FP8Speedups.allSatisfy { vq4fSynced.components(separatedBy: $0).count == 2 }
-      && VLLM.synced(vq4fSynced, model: vq4f.id) == vq4fSynced && VLLM.synced(vq4fStart, model: vq4f.id) == vq4fStart
-      && !VLLM.synced(vq4Start, model: vq4.id).contains("--moe-backend"),
-      "a saved Qwen4 Fast command gains triton, the FP8 trunk and the disk N-gram table once; the plain FP8 entry doesn't")
-let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
+      "Qwen4 35B-A3B OG is vLLM's recipe on its preview image: qwen4 parsers, FP8 KV cache, MTP x3, 262k in 98 GB")
+let vq4Lore = VLLM.startCommand(vq4.tuned(.lore), port: 18305, name: "qwen4-35b-a3b")
+check(vq4Lore == vq4Start.replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
+        .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#),
+      "Qwen4 Lore is the former Fast entry: OG plus the NVFP4 drafter head and 16k batched tokens")
+let vq4Yap = VLLM.startCommand(vq4, port: 18305, name: "qwen4-35b-a3b")
+check(vq4Yap == vq4Lore.replacingOccurrences(of: " --max-model-len 262144 --gpu-memory-utilization 0.75",
+                                             with: " --moe-backend triton " + VLLM.qwen4Yap.joined(separator: " ") + " --max-model-len 1048576 --gpu-memory-utilization 0.54")
+      && vq4Yap.contains(#" --quantization-config '{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","#)
+      && vq4.tuned(.yap) == vq4 && vq4.modeChoices == [.yap, .lore, .og] && VLLM.model("qwen4-35b-a3b-fast") == nil,
+      "Qwen4 Yap, the default, is Lore plus triton, an FP8 trunk and the N-gram table on disk, at 1M in 70 GB; the Fast entry is gone")
+let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n.tuned(.og), port: 18306, name: "qwen4-35b-a3b-nvfp4")
 check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
       && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.62,
-      "RadixArk Qwen4 NVFP4 runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
-let vq4nf = VLLM.model("qwen4-35b-a3b-nvfp4-fast")!, vq4nfStart = VLLM.startCommand(vq4nf, port: 18306, name: "qwen4-35b-a3b-nvfp4")
-check(vq4nfStart.replacingOccurrences(of: "qwen4-35b-a3b-nvfp4-fast", with: "qwen4-35b-a3b-nvfp4") == vq4nStart
-        .replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
+      "RadixArk Qwen4 NVFP4 OG runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
+let vq4nLore = VLLM.startCommand(vq4n.tuned(.lore), port: 18306, name: "qwen4-35b-a3b-nvfp4"), vq4nYap = VLLM.startCommand(vq4n, port: 18306, name: "qwen4-35b-a3b-nvfp4")
+check(vq4nLore == vq4nStart.replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
         .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#)
-      && vq4nf.repo.id == vq4n.repo.id && vq4nf.repo.revision == vq4n.repo.revision,
-      "Qwen4 NVFP4 Fast is the NVFP4 entry's command plus the NVFP4 drafter head and 16k batched tokens, on the same weights")
+      && vq4nYap == vq4nLore.replacingOccurrences(of: " --max-model-len 262144 --gpu-memory-utilization 0.62",
+                                                 with: " " + VLLM.qwen4Yap.joined(separator: " ") + " --max-model-len 1048576 --gpu-memory-utilization 0.41")
+      && VLLM.model("qwen4-35b-a3b-nvfp4-fast") == nil,
+      "Qwen4 NVFP4 Lore is the former NVFP4 Fast; Yap adds the FP8 trunk and disk N-gram table (no triton) at 1M in 54 GB")
 let vq4nOld = vq4nStart.replacingOccurrences(of: "--kv-cache-dtype fp8 --attention", with: "--kv-cache-dtype nvfp4 --attention")
-    .replacingOccurrences(of: "--gpu-memory-utilization 0.62", with: "--gpu-memory-utilization 0.38"), vq4nSynced = VLLM.synced(vq4nOld, model: vq4n.id)
+    .replacingOccurrences(of: "--gpu-memory-utilization 0.62", with: "--gpu-memory-utilization 0.38"), vq4nSynced = VLLM.synced(vq4nOld, model: vq4n.id, mode: .og)
 check(vq4nOld.contains("nvfp4 --attention") && vq4nSynced.contains("--kv-cache-dtype fp8 --attention") && VLLM.memoryFraction(of: vq4nSynced) == 0.62
-      && VLLM.synced(vq4nStart, model: vq4n.id) == vq4nStart,
-      "saved Qwen4 commands move off the NVFP4 KV cache (no CAKE kernels on GB10) to FP8 at the entry's memory")
+      && VLLM.synced(vq4nStart, model: vq4n.id, mode: .og) == vq4nStart && VLLM.synced(vq4Yap, model: vq4.id, mode: .yap) == vq4Yap
+      && VLLM.synced(vq4Lore, model: vq4.id, mode: .lore) == vq4Lore,
+      "saved Qwen4 commands move off the NVFP4 KV cache (no CAKE kernels on GB10) to FP8 at the mode's memory; current ones stay")
+// Switching modes swaps only the flags that differ, keeps the context and drafts, and resets memory to the mode's
+func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).sorted() }
+let loreToYap = VLLM.withMode(vq4Lore, from: .lore, to: .yap, model: vq4), yapToLore = VLLM.withMode(loreToYap, from: .yap, to: .lore, model: vq4)
+let yapToOG = VLLM.withMode(vq4Yap, from: .yap, to: .og, model: vq4)
+check(words(loreToYap) == words(VLLM.withContext(vq4Yap, 262_144)) && words(yapToLore) == words(vq4Lore)
+      && words(yapToOG) == words(VLLM.withContext(vq4Start, 1_048_576)) && VLLM.memoryFraction(of: yapToOG) == 0.75
+      && VLLM.drafts(of: VLLM.withMode(VLLM.withDrafts(vq4Lore, 2, model: vq4.tuned(.lore)), from: .lore, to: .yap, model: vq4)) == 2
+      && VLLM.items(["--a", "1", "--b", "--c", "x", "y"]) == ["--a 1", "--b", "--c x y"],
+      "switching modes swaps the differing flags and back again, keeping context and drafts")
+// Saved before modes: Fast models join the merged entry as Lore with their command untouched, plain ones become OG,
+// ones that already gained Yap's flags are Yap, and models without modes get none
+func saved(_ id: String, _ cmd: String) -> Recipe { var r = Recipe(name: id, startCommand: cmd, stopCommand: ""); r.vllm = id; return r.migrated(defaultPort: 18300) }
+let mLore = saved("qwen4-35b-a3b-fast", vq4Lore), mYap = saved("qwen4-35b-a3b-fast", vq4Yap), mOG = saved("qwen4-35b-a3b", vq4Start)
+let mN = saved("qwen4-35b-a3b-nvfp4-fast", vq4nLore), mG = saved(vg.id, VLLM.startCommand(vg, port: 1, name: "g"))
+check(mLore.vllm == vq4.id && mLore.mode == .lore && mLore.startCommand == vq4Lore && mYap.mode == .yap && mYap.startCommand == vq4Yap
+      && mOG.vllm == vq4.id && mOG.mode == .og && mOG.startCommand == vq4Start && mN.vllm == vq4n.id && mN.mode == .lore
+      && mN.startCommand == vq4nLore && mG.mode == nil && VLLM.legacyMode(vg.id) == nil && mLore.migrated(defaultPort: 18300) == mLore,
+      "saved Qwen4 models move into the merged entries in the mode they ran, with their commands kept")
+let runJSON = #"{"model":"m","started":"2026-12-05T00:00:00","exactSizing":true,"single":[],"batch":[]}"#
+let oldRun = try? JSONDecoder().decode(Benchmark.Result.self, from: Data(runJSON.utf8))
+let loreRun = try? JSONDecoder().decode(Benchmark.Result.self, from: Data(runJSON.replacingOccurrences(of: "}", with: #","mode":"lore"}"#).utf8))
+check(oldRun != nil && oldRun?.mode == nil && loreRun?.mode == .lore, "benchmark runs load with or without a mode")
 var viRecipe = Recipe(name: "Inkling 2 Mini", startCommand: viStart, stopCommand: "", upstreamModel: "inkling-2-mini")
 check(VLLM.contextOptions(vi) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] && !VLLM.contextOptions(vq).contains(524_288),
       "1M-window models offer 512k; 262k models don't")

@@ -58,7 +58,9 @@ extension AppState {
             if bench?.pid != nil { Notify.post("Benchmark of \(r.name) ended without results") }
             return
         }
-        benchResults[r.id, default: []].append(result)
+        var run = result
+        run.mode = r.mode
+        benchResults[r.id, default: []].append(run)
         benchResults[r.id] = Array(benchResults[r.id]!.suffix(10))
         Store.save(benchResults)
         event("Benchmark of \(r.name) finished")
@@ -103,7 +105,8 @@ struct BenchmarkSection: View {
                     Button("Cancel") { state.cancelBenchmark() }
                         .disabled(mine?.pid == nil)
                 } else {
-                    Text(result.map { "Run \(Self.date($0.started))" } ?? "Not run yet").foregroundStyle(.secondary)
+                    Text(result.map { "Run \(Self.date($0.started))" + ($0.mode.map { " · \($0.label)" } ?? "") } ?? "Not run yet")
+                        .foregroundStyle(.secondary)
                     Spacer()
                     Button("Run Benchmark") {
                         shown = nil
@@ -189,12 +192,14 @@ private struct RunComparison: View {
             Grid(alignment: .trailing, horizontalSpacing: 18, verticalSpacing: 6) {
                 GridRow {
                     Text("Run").gridColumnAlignment(.leading)
+                    if hasModes { Text("Mode").gridColumnAlignment(.leading) }
                     Text("Decode"); Text("Prefill"); Text("TTFT"); Text("Concurrent"); Text("Peak mem")
                 }
                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ForEach(Array(sorted.enumerated()), id: \.element.started) { i, r in
                     GridRow {
                         Label(BenchmarkSection.date(r.started), systemImage: r.started == selected ? "largecircle.fill.circle" : "circle")
+                        if hasModes { Text(r.mode?.label ?? "–") }
                         Text(rate(r.decode)); Text(rate(r.prefill))
                         Text(r.ttft.map { String(format: "%.2f s", $0) } ?? "–")
                         Text(rate(r.batchDecode))
@@ -214,6 +219,7 @@ private struct RunComparison: View {
         .padding(.vertical, 4)
     }
 
+    private var hasModes: Bool { runs.contains { $0.mode != nil } }
     private func rate(_ v: Double?) -> String { v.map { "\($0.formatted(.number.precision(.fractionLength($0 < 100 ? 1 : 0)))) t/s" } ?? "–" }
 }
 

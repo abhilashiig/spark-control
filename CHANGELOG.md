@@ -7,10 +7,11 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Added
 - Files: a new page to move files between your Mac and the Spark. Browse the Spark's folders, drop files or folders onto the page to upload, and download anything to your Downloads folder, with progress. A copy that stopped partway resumes where it left off.
+- vLLM: Modes for Qwen4 35B-A3B and its NVFP4 version, picked on the model's page. Yap, the new default, replies faster (FP8: 56 vs 44 tok/s on prose, 78 vs 61 on code; NVFP4: 61 vs 51 and 79 vs 69, and faster with 4 requests at once) and fits the full 1M-token window in 70 GB (FP8) or 54 GB (NVFP4). Lore reads long prompts 10–15% faster. OG runs the published recipe. Benchmark runs show the mode they ran in.
 - TensorFold: Qwen4 35B-A3B TFQ Ultra, TensorFold's near-lossless Qwen4 pack (4.5-bit experts, everything else BF16, about 63 GiB). Listed as untested until it has run on a Spark.
 
 ### Changed
-- vLLM: Qwen4 35B-A3B Fast replies about 30% faster (56 vs 44 tok/s on prose, 78 vs 61 on code) and now starts with the full 1M-token window in 70 GB instead of 262k in 98 GB. Long prompts take about a fifth longer to read. If you've started it before, your saved command picks up the change; lower its memory to free the difference.
+- vLLM: Qwen4 35B-A3B and Qwen4 35B-A3B NVFP4 are now one entry each, with the Fast versions folded in as a mode. Models you've added keep their exact start command: a Fast one becomes Lore, a plain one OG.
 - TensorFold: Install and Update now get TensorFold's newest release, and Spark Control needs TensorFold 1.3.10 or newer. An older engine on the Spark is flagged.
 
 ## [1.17.2] - 2026-12-05

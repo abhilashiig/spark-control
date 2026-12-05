@@ -48,81 +48,120 @@ enum VLLM {
         var baseGB: Double?
         var kvGBPerMillion: Double?
         var note: String
+        /// Other measured recipes for the same weights, picked on the model's page. The entry itself is Yap.
+        var modes: [Variant] = []
 
         /// Download records live in TensorFold's data folder, so they get a prefix no TensorFold model has.
         var key: String { "vllm-" + id }
         var downloads: [TensorFold.Repo] { [repo] + (drafter.map { [$0] } ?? []) + (adapter.map { [$0] } ?? []) }
         var runImage: String { image ?? VLLM.image }
+        /// Yap first, when it has modes.
+        var modeChoices: [Mode] { modes.isEmpty ? [] : [.yap] + modes.map(\.mode) }
+
+        /// The entry as `mode` runs it: that variant's drafting, flags and measured memory in place of Yap's.
+        func tuned(_ mode: Mode?) -> Model {
+            guard let v = modes.first(where: { $0.mode == mode }) else { return self }
+            var m = self
+            m.spec = v.spec; m.flags = v.flags; m.startWindow = v.startWindow
+            m.memoryGB = v.memoryGB; m.baseGB = v.baseGB; m.kvGBPerMillion = v.kvGBPerMillion
+            return m
+        }
+    }
+
+    /// How a model with modes runs: Yap for the fastest replies, Lore for reading long prompts fastest, OG for the
+    /// published recipe as it is.
+    enum Mode: String, Codable, CaseIterable, Identifiable {
+        case yap, lore, og
+        var id: Self { self }
+        var label: String { self == .og ? "OG" : rawValue.capitalized }
+        var summary: String {
+            switch self {
+            case .yap: "Fastest replies. Long prompts read a little slower."
+            case .lore: "Reads long prompts fastest. Replies are slower."
+            case .og: "The published recipe, untuned."
+            }
+        }
+    }
+
+    /// A mode's own recipe, with the memory measured for it.
+    struct Variant: Hashable {
+        var mode: Mode
+        var spec: String
+        var flags: [String]
+        var startWindow: Int?
+        var memoryGB: Double
+        var baseGB: Double?
+        var kvGBPerMillion: Double?
     }
 
     static let qwenParsers = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
     static let qwen4Parsers = ["--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4"]
     /// vllm/vllm-openai:qwen4 (multi-arch amd64 + arm64-cu132), pinned by digest.
     static let qwen4Image = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
-    /// Triton W8A8 for the block-FP8 experts, the BF16 projections quantized to FP8 at load, and the N-gram table left on
-    /// disk (page cache) instead of in vLLM's memory. Each is a flag and its JSON value, so saved commands can gain them.
-    static let qwen4FP8Speedups = ["--moe-backend", "triton",
-        "--quantization-config", #"'{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","re:.*\\.mlp\\.shared_expert\\.(gate_up_proj|down_proj)$":"fp8_per_channel","re:.*\\.self_attn\\.(qkv_proj|o_proj)$":"fp8_per_channel"}}'"#,
-        "--engram-config", #"'{"disk_offload":true}'"#]
+    static let qwen4Spec = #""method":"mtp","index_share_for_mtp_iteration":true"#
+    /// An NVFP4 copy of the drafter's output layer, read on every draft step.
+    static let qwen4FastSpec = qwen4Spec + #","draft_lm_head_quantization":"nvfp4""#
+    static let qwen4Flags = ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"]
+    /// Lifts MTP's 2048-token prefill cap.
+    static let bigPrefill = ["--max-num-batched-tokens", "16384"]
+    /// The BF16 GDN, shared-expert and attention projections quantized to FP8 per channel at load, and the 20.5 GB
+    /// N-gram table left on disk (page cache) instead of in vLLM's memory.
+    static let qwen4Yap = ["--quantization-config", #"'{"targets":{"re:.*\\.linear_attn\\.(in_proj_qkvz|out_proj)$":"fp8_per_channel","re:.*\\.mlp\\.shared_expert\\.(gate_up_proj|down_proj)$":"fp8_per_channel","re:.*\\.self_attn\\.(qkv_proj|o_proj)$":"fp8_per_channel"}}'"#,
+                           "--engram-config", #"'{"disk_offload":true}'"#]
+    static let modelopt = ["--quantization", "modelopt_mixed"]
     static let nemotronParsers = ["--reasoning-parser", "nemotron_v3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
 
     /// Checkpoints that fit one GB10 and carry MTP. Sources for each suggestion are in the README.
     static let catalog: [Model] = [
         // No vLLM release serves Qwen4 yet: vLLM's qwen4 preview image, pinned by digest (multi-arch amd64 + arm64-cu132).
-        // Flags and MTP x3 from vLLM's official Qwen4-35B-A3B recipe (recipes.vllm.ai/Qwen/Qwen4-35B-A3B).
-        // 39.7 GB FP8 weights on GPU + 20.5 GB FP8 N-gram table offloaded to host RAM (shared on GB10 unified memory).
-        // FP8 KV cache: the image has no CAKE kernels for an NVFP4 one on SM12x. Measured on a GB10 (2026-12-04, 262k):
-        // 74.2 GiB besides the KV cache, 13.55 GiB KV per 1M tokens; starts at 0.75.
+        // FP8 KV cache: the image has no CAKE kernels for an NVFP4 one on SM12x. All measured on a GB10.
+        // OG: vLLM's official recipe (recipes.vllm.ai/Qwen/Qwen4-35B-A3B), MTP x3. 39.7 GB FP8 weights + the 20.5 GB FP8
+        // N-gram table in host RAM (the same unified memory). 2026-12-04, 262k: 74.2 GiB besides the KV cache.
+        // Lore: OG plus an NVFP4 copy of the drafter's lm_head (decode 36 → 45 tok/s) and 16384 batched tokens (30k-token
+        // prompt 24 s → 15 s to first token). Measured no gain: 4 drafts; b12x for the head; --moe-backend marlin (51 tok/s
+        // but 39 s to first token). 75.9 GiB besides the KV cache at 262k.
+        // Yap: Lore plus, from github.com/prestonlogan/Qwen4-35B-FP8-Single-DGX-Spark (2026-12-05), triton (block-FP8
+        // experts as W8A8), the trunk in FP8 and the N-gram table on disk. Decode 44 → 56 tok/s prose, 61 → 78 code, 4 code
+        // requests 140 → 192 in all; thinking-on coding tasks with a 12k-token context 56 → 71 tok/s median (7/8 vs 6/8
+        // passed). Prefill ~15% slower (99k tokens 17.4 → 20.0 s): triton, the FP8 trunk and the disk table each cost ~1 s
+        // there; 32768 batched tokens didn't help. Measured no gain: their DFlash2 drafter (103 tok/s on short code, 38-40
+        // at a 41k-token context). 42.1 GiB besides the KV cache, 15.4 GB of KV per 1M-token request.
         Model(id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B",
               repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
               image: qwen4Image,
-              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
+              suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
-              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 98, baseGB: 79.7, kvGBPerMillion: 14.55,
-              note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Needs ~80 GB plus its context (~15 GB per 1M tokens). Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed."),
-        // The entry above, tuned by A/B on a GB10 (2026-12-04, batch 1, 30k-token prompt): an NVFP4 copy of the drafter's
-        // lm_head (read on every draft step) took decode from 36 to 45 tok/s; 16384 batched tokens lifted MTP's 2048-token
-        // prefill cap, 24 s → 15 s to first token. Measured no gain: 4 drafts (41 tok/s); b12x over the default Marlin
-        // kernel for the head. --moe-backend marlin decodes at 51 tok/s but takes 39 s to first token.
-        // Then, from github.com/prestonlogan/Qwen4-35B-FP8-Single-DGX-Spark, A/B on a GB10 (2026-12-05): triton runs the
-        // block-FP8 experts as W8A8, fp8_per_channel quantizes the 160 BF16 GDN/attention/shared-expert projections at load,
-        // and disk_offload leaves the 20.5 GB N-gram table in page cache. Decode 44 → 56 tok/s prose, 61 → 78 code, 4 code
-        // requests 140 → 192 in all; thinking-on coding tasks with a 12k-token context 56 → 71 tok/s median (7/8 vs 6/8
-        // passed). Prefill ~20% slower: 31k tokens 5.3 → 6.1-6.6 s, 99k 17.4 → 20.3 s. Measured no gain: their DFlash2
-        // drafter (103 tok/s on short code but 38-40 at a 41k-token context, against 69-77 for this).
-        // Measured: 42.1 GiB besides the KV cache, 15.4 GB of KV per 1M-token request (49.2 GiB held 3.59M tokens at 0.75).
-        Model(id: "qwen4-35b-a3b-fast", name: "Qwen4 35B-A3B Fast",
-              repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
-              image: qwen4Image,
-              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4""#,
-              parsers: qwen4Parsers,
-              flags: ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8",
-                      "--max-num-batched-tokens", "16384"] + qwen4FP8Speedups,
+              flags: qwen4Flags + bigPrefill + ["--moe-backend", "triton"] + qwen4Yap,
               window: 1_048_576, memoryGB: 70, baseGB: 45.2, kvGBPerMillion: 15.4,
-              note: "The official FP8 above with Triton FP8 experts, its other layers in FP8, the N-gram table read from disk and an NVFP4 copy of its drafter's output layer: about 30% faster decode (56 vs 44 tok/s on a GB10, 78 vs 61 on code) in 70 GB for the full 1M window. Long prompts take about a fifth longer to read. Uses the same weights and image, so nothing new to download if that one is."),
+              note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 70 GB for the full window; Lore and OG start at 262k in 98 GB. Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed.",
+              modes: [
+                .init(mode: .lore, spec: qwen4FastSpec, flags: qwen4Flags + bigPrefill, startWindow: 262_144, memoryGB: 98,
+                      baseGB: 81.5, kvGBPerMillion: 14.55),
+                .init(mode: .og, spec: qwen4Spec, flags: qwen4Flags, startWindow: 262_144, memoryGB: 98,
+                      baseGB: 79.7, kvGBPerMillion: 14.55),
+              ]),
         // ModelOpt MIXED_PRECISION: NVFP4 routed experts + FP8 PLE N-gram table, BF16 attention/vision/MTP (~26.4 GB GPU + 20.5 GB host RAM).
-        // Measured on a GB10 (2026-12-04, 262k): 61.6 GiB besides the KV cache, 13.55 GiB KV per 1M tokens; starts at 0.62.
+        // OG: 2026-12-04, 262k: 61.6 GiB besides the KV cache. Lore: OG with the FP8 entry's Lore changes (2026-12-05):
+        // decode 39 → 52 tok/s prose, 53 → 70 code; 30k-word prompt 5.9 s → 4.7 s to first token; 62.6 GiB besides the KV cache.
+        // Yap: Lore with the FP8 entry's trunk and disk-table flags (2026-12-05): decode 51 → 61 tok/s prose, 69 → 79 code,
+        // 4 requests 133 → 196 prose and 174 → 225 code; 41k-token source prompt 65-69 → 77-83 tok/s; prefill ~10% slower
+        // (99k tokens 16.5 → 18.2 s); thinking-on coding tasks 70 → 79 tok/s median (8/8 vs 6/8 passed), 4 agents 128 → 142 in
+        // all. Measured worse: their NVFP4 weight-only GDN/shared experts (+8-13% at one request but
+        // 155 vs 196 at 4; 4 coding agents 118, below Lore). 30.9 GB besides the KV cache, 15.3 GB of KV per 1M-token request.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
               repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
               image: qwen4Image,
-              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true"#,
+              suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
-              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 81, baseGB: 66.1, kvGBPerMillion: 14.55,
-              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table (~66 GB plus its context) with images, FP8 KV cache, MTP ×3 and a 1M-token window; starts at 262k. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed."),
-        // The entry above with the FP8 Fast entry's two changes, A/B on a GB10 (2026-12-05, 262k): decode at 1 request
-        // 39 → 52 tok/s prose, 53 → 70 code; at 4 requests 122 → 145 and 182 → 193 in all; 30k-word prompt 5.9 s → 4.7 s
-        // to first token. Measured 62.6 GiB besides the KV cache, 0.8 GiB more than the entry above.
-        Model(id: "qwen4-35b-a3b-nvfp4-fast", name: "Qwen4 35B-A3B NVFP4 Fast",
-              repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
-              image: qwen4Image,
-              suggested: 3, spec: #""method":"mtp","index_share_for_mtp_iteration":true,"draft_lm_head_quantization":"nvfp4""#,
-              parsers: qwen4Parsers,
-              flags: ["--quantization", "modelopt_mixed", "--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8",
-                      "--max-num-batched-tokens", "16384"],
-              window: 1_048_576, startWindow: 262_144, memoryGB: 81, baseGB: 67.0, kvGBPerMillion: 14.55,
-              note: "The NVFP4 above with an NVFP4 copy of its drafter's output layer and a larger prefill batch: about a third faster decode (52 vs 39 tok/s on a GB10) and long prompts start a fifth sooner, with the same output. Uses the same weights and image, so nothing new to download if that one is."),
+              flags: modelopt + qwen4Flags + bigPrefill + qwen4Yap,
+              window: 1_048_576, memoryGB: 54, baseGB: 30.9, kvGBPerMillion: 15.3,
+              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 54 GB for the full window; Lore and OG start at 262k in 81 GB. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed.",
+              modes: [
+                .init(mode: .lore, spec: qwen4FastSpec, flags: modelopt + qwen4Flags + bigPrefill, startWindow: 262_144, memoryGB: 81,
+                      baseGB: 67.0, kvGBPerMillion: 14.55),
+                .init(mode: .og, spec: qwen4Spec, flags: modelopt + qwen4Flags, startWindow: 262_144, memoryGB: 81,
+                      baseGB: 66.1, kvGBPerMillion: 14.55),
+              ]),
         Model(id: "qwen3.6-35b-a3b", name: "Qwen3.6 35B-A3B",
               repo: .init(id: "nvidia/Qwen3.6-35B-A3B-NVFP4", revision: "1355db6a052410cfd62085d94b58866fd0f2c3c5"),
               suggested: 3, parsers: qwenParsers,
@@ -293,8 +332,8 @@ enum VLLM {
     /// Keeps a saved command of a model with a measured footprint in step with its entry: the fixed KV cache (at
     /// the memory the command already has); once, when that first appears, the request limit; and flags an earlier
     /// version added that measured no gain. Other models' commands are left as they are.
-    static func synced(_ command: String, model id: String?) -> String {
-        guard let m = model(id) else { return command }
+    static func synced(_ command: String, model id: String?, mode: Mode? = nil) -> String {
+        guard let m = model(id)?.tuned(mode) else { return command }
         // Without it vLLM reports 0 cached tokens even on prefix-cache hits.
         var command = command.contains("--enable-prompt-tokens-details") ? command
             : command.replacingOccurrences(of: " --enable-prefix-caching", with: " --enable-prefix-caching --enable-prompt-tokens-details")
@@ -310,10 +349,6 @@ enum VLLM {
             command = command.replacingOccurrences(of: " --kv-cache-dtype nvfp4", with: " --kv-cache-dtype fp8")
             if (memoryFraction(of: command) ?? 0) * gb10Memory / 1e9 < m.memoryGB - 0.5 { command = withMemory(command, m.memoryGB) }
         }
-        // Flags measured into an entry after its command was saved: added once, at the end.
-        for i in stride(from: 0, to: qwen4FP8Speedups.count, by: 2) where m.flags.contains(qwen4FP8Speedups[i]) && !command.contains(" \(qwen4FP8Speedups[i]) ") {
-            command += " \(qwen4FP8Speedups[i]) \(qwen4FP8Speedups[i + 1])"
-        }
         guard m.footprintGB != nil else { return fitted(command, m) }
         var c = command
         if !c.contains("--kv-cache-memory-bytes") {
@@ -327,6 +362,37 @@ enum VLLM {
         return c
     }
 
+    // MARK: Modes
+
+    /// Entries folded into another as one of its modes: saved models keep their command and move over in that mode.
+    static let retired: [String: (id: String, mode: Mode)] = [
+        "qwen4-35b-a3b-fast": ("qwen4-35b-a3b", .lore), "qwen4-35b-a3b-nvfp4-fast": ("qwen4-35b-a3b-nvfp4", .lore),
+    ]
+
+    /// The mode a model saved before modes existed ran in: a retired entry's, or OG for the entry with modes itself.
+    static func legacyMode(_ id: String?) -> Mode? {
+        if let id, let r = retired[id] { return r.mode }
+        return model(id)?.modes.isEmpty == false ? .og : nil
+    }
+
+    /// Moves a command to another mode: flags only the old mode had come out, the new mode's go in, drafts keep their
+    /// count, and memory resets to the new mode's, grown to fit the context. Other edits stay.
+    static func withMode(_ command: String, from old: Mode?, to new: Mode, model base: Model, total: Double = gb10Memory) -> String {
+        let a = items(base.tuned(old).flags), m = base.tuned(new), b = items(m.flags)
+        var c = command
+        for i in a where !b.contains(i) { c = c.replacingOccurrences(of: " " + i, with: "") }
+        for i in b where !c.contains(" " + i) { c += " " + i }
+        c = withDrafts(c, drafts(of: c), model: m)
+        return fitted(withMemory(c, m.memoryGB, total: total, footprint: m.footprintGB), m, total: total)
+    }
+
+    /// Flags grouped with their values: ["--a", "1", "--b"] → ["--a 1", "--b"].
+    static func items(_ flags: [String]) -> [String] {
+        flags.reduce(into: []) { r, f in
+            if f.hasPrefix("--") || r.isEmpty { r.append(f) } else { r[r.count - 1] += " " + f }
+        }
+    }
+
     // MARK: Flags
 
     static func context(of command: String) -> Int? {
@@ -338,7 +404,7 @@ enum VLLM {
     }
 
     static func contextOptions(_ m: Model) -> [Int] {
-        Set([32_768, 65_536, 131_072, 524_288, m.startWindow ?? m.window, m.window].filter { $0 <= m.window }).sorted()
+        Set([32_768, 65_536, 131_072, 262_144, 524_288, m.startWindow ?? m.window, m.window].filter { $0 <= m.window }).sorted()
     }
 
     /// Drafted tokens per step in the command's --speculative-config; 0 when there is none.

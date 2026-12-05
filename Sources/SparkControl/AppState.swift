@@ -175,6 +175,19 @@ final class AppState {
             Task { @MainActor in self?.networkChanged("the Mac's network changed") }
         }
         monitor.start(queue: .main)
+        // Runs saved before modes ran in the mode their model had then.
+        var tagged = false
+        for r in original.recipes where r.mode == nil {
+            guard let mode = VLLM.legacyMode(r.vllm), let runs = benchResults[r.id] else { continue }
+            benchResults[r.id] = runs.map { b in
+                guard b.mode == nil else { return b }
+                var b = b
+                b.mode = mode
+                tagged = true
+                return b
+            }
+        }
+        if tagged { Store.save(benchResults) }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 if let self, self.saveTask != nil { Store.save(self.config) }

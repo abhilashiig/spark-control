@@ -318,6 +318,7 @@ extension AppState {
         // First start loads the weights and compiles kernels: vLLM's Spark guide measured 10-15 minutes.
         r.timeout = 2400
         r.vllm = m.id
+        r.mode = m.modes.isEmpty ? nil : .yap
         r.freezeAPI()
         r.backendKey = key
         config.recipes.append(r)

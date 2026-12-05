@@ -117,6 +117,8 @@ final class AppState {
     var terminalClosing: TerminalTab?
     /// The benchmark in progress: which model, its output so far, and its pid on the Spark.
     var bench: (recipe: UUID, lines: [String], pid: Int?, running: Bool)?
+    /// The mode each model was last started in, which a change on its page doesn't touch until the next start.
+    @ObservationIgnored var startedModes: [UUID: VLLM.Mode] = [:]
     var benchResults = Store.loadBenchmarks()
     var gatewayError: String?
     /// Why the GPU clock cap couldn't be set or removed, shown in Settings until it works.
@@ -727,6 +729,7 @@ final class AppState {
             throw AppError("The Spark is unreachable.")
         }
         phases[r.id] = .starting
+        startedModes[r.id] = r.mode
         touch(r)
         config.lastActive = r.id
         event("Starting \(r.name)  $ \(r.startCommand)")

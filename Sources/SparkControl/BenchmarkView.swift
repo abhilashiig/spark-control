@@ -59,7 +59,8 @@ extension AppState {
             return
         }
         var run = result
-        run.mode = r.mode
+        // What the running server started in. Unknown only if the app relaunched while it ran: then its saved mode.
+        run.mode = startedModes[r.id] ?? r.mode
         benchResults[r.id, default: []].append(run)
         benchResults[r.id] = Array(benchResults[r.id]!.suffix(10))
         Store.save(benchResults)

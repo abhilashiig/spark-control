@@ -133,8 +133,11 @@ enum VLLM {
         // passed). Prefill ~15% slower (99k tokens 17.4 → 20.0 s): triton, the FP8 trunk and the disk table each cost ~1 s
         // there; 32768 batched tokens didn't help. Measured no gain: their DFlash2 drafter (103 tok/s on short code, 38-40
         // at a 41k-token context). 42.1 GiB besides the KV cache, 15.4 GB of KV per 1M-token request.
+        // All measured with the original MTP head (4d35041); Qwen's 1207 update changes only MTP (shards 31-33, 8.1 GB).
+        // Yap with 1207 (2026-12-08, app benchmark): decode after 32k-200k prompts 72-74 → 81-86 tok/s, 1/2/4 requests
+        // 76/121/168 → 90/144/204; prefill, time to first token and memory unchanged.
         Model(id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B",
-              repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "4d35041fcd017a5608bd83bb65388757919d029c"),
+              repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c"),
               image: qwen4Image,
               suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
@@ -155,8 +158,12 @@ enum VLLM {
         // (99k tokens 16.5 → 18.2 s); thinking-on coding tasks 70 → 79 tok/s median (8/8 vs 6/8 passed), 4 agents 128 → 142 in
         // all. Measured worse: their NVFP4 weight-only GDN/shared experts (+8-13% at one request but
         // 155 vs 196 at 4; 4 coding agents 118, below Lore). 30.9 GB besides the KV cache, 15.3 GB of KV per 1M-token request.
+        // All measured with the original MTP head (7d83fac); b5e5f10 syncs Qwen's 1207 MTP (shards 10-11, 6.4 GB) and the
+        // tokenizer and chat template files, now identical to the FP8 entry's. Yap with it (2026-12-08, app benchmark):
+        // decode after 32k-200k prompts 73-82 → 91-93 tok/s, 1/2/4 requests 82/140/203 → 102/160/248; prefill, time to
+        // first token and memory unchanged.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
-              repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "7d83fac3c8f038eebf69d6373e332853fb5001a7"),
+              repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "b5e5f103d0413640b83981af5b9cb932fd0e6d53"),
               image: qwen4Image,
               suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
@@ -252,14 +259,23 @@ enum VLLM {
         let pull = m.image.map { i in
             "echo '› Pulling its vLLM image'; docker pull \(i) 2>&1 | grep --line-buffered -v -E 'Waiting|Downloading|Extracting|Verifying|Pulling fs layer' || true\n"
         } ?? ""
-        let job = pull + """
+        // Once every repo is down, drop other revisions of the pinned ones this app downloaded (not ones in .keep),
+        // keeping every revision a catalog entry pins.
+        let prunes = m.downloads.filter { $0.revision != nil }.map { r in
+            let pins = Set((catalog.flatMap(\.downloads) + TensorFold.catalog.flatMap(\.downloads))
+                .filter { $0.cacheName == r.cacheName }.compactMap(\.revision)).sorted()
+            return "grep -qxF \(SSH.quote(r.cacheName)) \"$D/\(m.key).keep\" 2>/dev/null || hfprune \(SSH.quote(r.cacheName)) "
+                + pins.map(SSH.quote).joined(separator: " ") + "\n"
+        }.joined()
+        let job = HF.pruneFunction + pull + """
         if [ -x "$HF" ]; then
           export HF_HUB_CACHE="$H"
           \(localPulls)
         else
           T="${HF_TOKEN_PATH:-${HF_HOME:-$HOME/.cache/huggingface}/token}"; A=(); [ -f "$T" ] && A=(-v "$T:/tmp/hf-token:ro" -e HF_TOKEN_PATH=/tmp/hf-token)
           docker run --rm --user "$(id -u):$(id -g)" --entrypoint bash -v "$H:/hub" -e HF_HUB_CACHE=/hub -e HOME=/tmp -e HF_TOKEN "${A[@]}" \(m.runImage) -c \(SSH.quote(containerPulls))
-        fi && touch "$D/\(m.key).ok"
+        fi && {
+        \(prunes)touch "$D/\(m.key).ok"; }
         """
         return """
         export D="\(TensorFold.dataDir)" H="\(TensorFold.hubDir)" HF="$(command -v hf || echo "$HOME/.local/bin/hf")"
@@ -349,6 +365,11 @@ enum VLLM {
             command = command.contains(" --enable-prompt-tokens-details")
                 ? command.replacingOccurrences(of: " --enable-prompt-tokens-details", with: " --enable-prompt-tokens-details --enable-per-request-metrics")
                 : command + " --enable-per-request-metrics"
+        }
+        // A moved pin: serve the revision Download fetches, since that download removes the old one.
+        if let rev = m.repo.revision {
+            command = command.replacing(try! Regex(" " + NSRegularExpression.escapedPattern(for: m.repo.id) + " --revision [0-9a-f]{40}"),
+                                        with: " \(m.repo.id) --revision \(rev)")
         }
         // The Qwen4 image's NVFP4 KV cache needs CAKE kernels it doesn't ship on SM12x (GB10), so the model
         // fails to load. FP8 needs more memory, so lift those commands to the entry's.

@@ -5,6 +5,10 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Changed
+- vLLM: Qwen4 35B-A3B uses Qwen's updated MTP drafter (1207) and replies 15–20% faster, at every context length and with up to 4 requests at once (Yap: 83–86 vs 72–74 tok/s after 32k–200k prompts, 204 vs 168 with 4 requests). The model shows as not downloaded until you download it again; only the changed 8 GB is fetched, and the old copy is removed.
+- vLLM: Qwen4 35B-A3B NVFP4 gets the same MTP update from RadixArk, plus Qwen's current chat template and tokenizer files, and replies 13–27% faster, most with long prompts (Yap: 91–93 vs 73–82 tok/s after 32k–200k prompts, 248 vs 203 with 4 requests). Download it again; only the changed 6.4 GB is fetched.
+
 ## [1.18.0] - 2026-12-05
 
 ### Added

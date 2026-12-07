@@ -189,6 +189,28 @@ enum HF {
 
     """#
 
+    /// `hfprune <cache name> <revision>...` removes the repo's other snapshots (keeping any a refs/ file names), the
+    /// blob links only they used, and the shared-store files those pointed to once no repo links to them. Moving a pin
+    /// otherwise leaves the old revision's changed files on disk. Unfinished downloads are left for Clean Up.
+    static let pruneFunction = #"""
+    hfprune() {
+      local n=$1 r f t used keep gone=(); shift; keep=" $* "
+      for f in "$H/$n"/refs/*; do [ -f "$f" ] && keep+="$(cat "$f") "; done
+      for r in "$H/$n"/snapshots/*; do [ -d "$r" ] && [[ $keep != *" ${r##*/} "* ]] && rm -rf "$r"; done
+      used=" $(find "$H/$n/snapshots" -type l -exec readlink {} + 2>/dev/null | sed 's#.*/##' | tr '\n' ' ') "
+      for f in "$H/$n"/blobs/*; do
+        [ -e "$f" ] || [ -L "$f" ] || continue
+        [[ $f == *.incomplete || $used == *" ${f##*/} "* ]] && continue
+        [ -L "$f" ] && gone+=("$(readlink "$f")")
+        rm -f "$f"
+      done
+      for t in "${gone[@]}"; do
+        [ -n "$(find "$H" -lname "*/${t##*/}" -print -quit 2>/dev/null)" ] || rm -f "$H/$n/blobs/$t"
+      done
+    }
+
+    """#
+
     /// Deletes a repo and clears the download marks of catalog models that use it (`records`), so their pages offer
     /// Download again instead of claiming the files are there.
     static func deleteScript(_ r: Repo, records: [String]) -> String {

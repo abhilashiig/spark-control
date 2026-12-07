@@ -549,7 +549,7 @@ check(viStart.contains(vi.image! + " thinkingmachines/Inkling-2-Mini") && !viSta
       && VLLM.statusLines.contains("IMG='" + vi.image! + "' m 'vllm-inkling-2-mini'") && !VLLM.downloadScript(vg).contains("docker pull"),
       "Inkling runs, downloads and deletes with its own image; other models use the shared one")
 let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
-check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041fcd017a5608bd83bb65388757919d029c")
+check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")
       && vq4Start.contains("--trust-remote-code --disable-flashinfer-autotune --kv-cache-dtype fp8 --attention-config.indexer_kv_dtype fp8 --max-model-len 262144 --gpu-memory-utilization 0.75")
       && vq4Start.hasSuffix(#" --speculative-config '{"method":"mtp","index_share_for_mtp_iteration":true,"num_speculative_tokens":3}'"#)
@@ -557,6 +557,28 @@ check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041
       && VLLM.downloadScript(vq4).contains("docker pull " + vq4.image!) && VLLM.deleteScript(vq4).contains("docker rmi " + vq4.image!)
       && VLLM.statusLines.contains("IMG='" + vq4.image! + "' m 'vllm-qwen4-35b-a3b'"),
       "Qwen4 35B-A3B OG is vLLM's recipe on its preview image: qwen4 parsers, FP8 KV cache, MTP x3, 262k in 98 GB")
+check(VLLM.synced(vq4Start.replacingOccurrences(of: vq4.repo.revision!, with: "4d35041fcd017a5608bd83bb65388757919d029c"), model: vq4.id, mode: .og)
+        .contains("Qwen/Qwen4-35B-A3B-FP8 --revision " + vq4.repo.revision!)
+      && VLLM.downloadScript(vq4).contains(#"hfprune '\''models--Qwen--Qwen4-35B-A3B-FP8'\'' '\''"# + vq4.repo.revision! + #"'\''"#),
+      "a saved command follows a moved pin, and its download removes the old revision")
+// hfprune on a fake hf 2.x cache: snapshot -> repo blob link -> shared store file.
+let pruneHub = FileManager.default.temporaryDirectory.appending(path: "hfprune-\(getpid())")
+let pruneScript = """
+set -e; H=\(SSH.quote(pruneHub.path)); R="$H/models--a--b"
+mkdir -p "$R/snapshots/old" "$R/snapshots/new" "$R/snapshots/ref" "$R/refs" "$R/blobs" "$H/models--c--d/blobs" "$H/blobs/x"
+for h in same oldonly shared newonly refonly; do echo $h > "$H/blobs/x/$h"; ln -s ../../blobs/x/$h "$R/blobs/s$h"; done
+ln -s ../../blobs/x/shared "$H/models--c--d/blobs/sshared"
+for f in same oldonly shared; do ln -s ../../blobs/s$f "$R/snapshots/old/$f"; done
+for f in same newonly; do ln -s ../../blobs/s$f "$R/snapshots/new/$f"; done
+ln -s ../../blobs/srefonly "$R/snapshots/ref/f"; echo -n ref > "$R/refs/main"; echo part > "$R/blobs/sx.incomplete"
+\(HF.pruneFunction)
+hfprune models--a--b new
+cd "$H"; find . \\( -type f -o -type l \\) | sort | tr '\\n' ' '
+"""
+let (pruneCode, pruneOut) = bash(pruneScript)
+try? FileManager.default.removeItem(at: pruneHub)
+check(pruneCode == 0 && pruneOut == "./blobs/x/newonly ./blobs/x/refonly ./blobs/x/same ./blobs/x/shared ./models--a--b/blobs/snewonly ./models--a--b/blobs/srefonly ./models--a--b/blobs/ssame ./models--a--b/blobs/sx.incomplete ./models--a--b/refs/main ./models--a--b/snapshots/new/newonly ./models--a--b/snapshots/new/same ./models--a--b/snapshots/ref/f ./models--c--d/blobs/sshared ",
+      "hfprune drops an unpinned revision and the files only it used, keeping refs, other repos' files and unfinished downloads: \(pruneOut)")
 let vq4Lore = VLLM.startCommand(vq4.tuned(.lore), port: 18305, name: "qwen4-35b-a3b")
 check(vq4Lore == vq4Start.replacingOccurrences(of: " --max-model-len", with: " --max-num-batched-tokens 16384 --max-model-len")
         .replacingOccurrences(of: #"true,"num_speculative_tokens""#, with: #"true,"draft_lm_head_quantization":"nvfp4","num_speculative_tokens""#),
@@ -568,7 +590,7 @@ check(vq4Yap == vq4Lore.replacingOccurrences(of: " --max-model-len 262144 --gpu-
       && vq4.tuned(.yap) == vq4 && vq4.modeChoices == [.yap, .lore, .og] && VLLM.model("qwen4-35b-a3b-fast") == nil,
       "Qwen4 Yap, the default, is Lore plus triton, an FP8 trunk and the N-gram table on disk, at 1M in 70 GB; the Fast entry is gone")
 let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n.tuned(.og), port: 18306, name: "qwen4-35b-a3b-nvfp4")
-check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision 7d83fac3c8f038eebf69d6373e332853fb5001a7")
+check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision b5e5f103d0413640b83981af5b9cb932fd0e6d53")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
       && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.62,
       "RadixArk Qwen4 NVFP4 OG runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")

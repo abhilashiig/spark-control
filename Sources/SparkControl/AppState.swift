@@ -551,7 +551,11 @@ final class AppState {
 
     // MARK: Lifecycle
 
-    func start(_ r: Recipe) { Task { try? await switchTo(r) } }
+    func start(_ r: Recipe) {
+        Task {
+            do { try await switchTo(r) } catch where !phase(for: r).isFailure { notice = error.localizedDescription }
+        }
+    }
 
     func stop(_ r: Recipe) { Task { await stopAndWait(r) } }
 
@@ -666,6 +670,8 @@ final class AppState {
                 runningRecipes.filter { $0.id != keep }.map { o in (o.name, lastUsed[o.id] ?? .distantPast, { try await self.doStop(o) }) }
             if comfyRunningNow && !keepComfy { candidates.append(("ComfyUI", comfyLastUsed ?? .distantPast, { await self.stopComfyForRoom() })) }
             guard let victim = candidates.min(by: { $0.used < $1.used }) else {
+                // The reserve is for sharing: with nothing left to stop, a model that fits on its own still starts.
+                if free >= need { warnStopped(stopped, for: name, why: "it needs the memory"); return }
                 warnStopped(stopped, for: name, why: "it needs more memory")
                 throw AppError(String(format: "%@ needs %.0f GB but only %.0f GB is free (keeping %.0f GB for the system). Lower its memory on its page, or stop something on the Spark.",
                                       name, Double(need) / 1e9, Double(free) / 1e9, Double(Self.systemReserve) / 1e9))

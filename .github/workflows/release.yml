@@ -1,5 +1,6 @@
 # Pushing a tag like v1.2.0 builds the app, packs it into a DMG and publishes a GitHub release
-# with that version's CHANGELOG.md section as its notes.
+# with that version's CHANGELOG.md section as its notes. The app and DMG are signed with Developer ID and
+# notarized by Apple. The secrets live in the "release" environment, which only v* tags may use.
 name: Release
 
 on:
@@ -12,8 +13,11 @@ permissions:
 jobs:
   release:
     runs-on: macos-26
+    environment: release
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Self-check
         run: ./Tests/run.sh
@@ -24,8 +28,30 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$V" Resources/Info.plist
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" Resources/Info.plist
 
+      # A throwaway keychain with a random password; the .p12 is deleted as soon as it's imported.
+      - name: Import Developer ID certificate
+        env:
+          CERT_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/signing.keychain-db"
+          KC_PASS="$(openssl rand -hex 24)"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          ID="$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
+          [ -n "$ID" ] || { echo "DEVELOPER_ID_P12 holds no Developer ID Application identity"; exit 1; }
+          echo "SIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
+
       - name: Build app
-        run: ./build-app.sh
+        run: |
+          ./build-app.sh
+          codesign --verify --strict --verbose=2 "build/Spark Control.app"
 
       - name: Make DMG
         run: |
@@ -33,6 +59,34 @@ jobs:
           ditto "build/Spark Control.app" "dmg/Spark Control.app"
           ln -s /Applications dmg/Applications
           hdiutil create -volname "Spark Control" -srcfolder dmg -format UDZO -ov "SparkControl-$GITHUB_REF_NAME.dmg"
+
+      # Notarizing the DMG covers the app inside it; stapling lets Gatekeeper check the DMG offline.
+      - name: Sign and notarize DMG
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_API_ISSUER_ID }}
+        run: |
+          DMG="SparkControl-$GITHUB_REF_NAME.dmg"
+          codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+          printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          AUTH=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
+          OUT="$(xcrun notarytool submit "$DMG" "${AUTH[@]}" --wait --timeout 30m --output-format json)"
+          echo "$OUT"
+          STATUS="$(plutil -extract status raw -o - - <<< "$OUT")"
+          if [ "$STATUS" != Accepted ]; then
+            xcrun notarytool log "$(plutil -extract id raw -o - - <<< "$OUT")" "${AUTH[@]}" || true
+            exit 1
+          fi
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+
+      - name: Remove signing keychain and key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8" "$RUNNER_TEMP/cert.p12"
 
       - name: Publish release
         env:

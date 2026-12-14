@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Changed
+- The download is signed with Developer ID and notarized by Apple, so macOS opens it without the unidentified-developer warning.
+
 ### Fixed
 - Models: Load model did nothing for a model that needs nearly all of the Spark's memory (such as a custom model measured at 121 GB). It now starts once nothing else is running, and when a model can't start, the reason shows instead of nothing happening.
 

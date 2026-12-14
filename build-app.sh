@@ -15,7 +15,10 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 # A real identity keeps the app's code identity stable across builds, so macOS remembers its Local Network
 # permission; ad-hoc signing (CI, or no certificate) makes every build a new app that macOS may silently block.
 IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}"
-codesign --force --sign "${IDENTITY:--}" "$APP"
+# Hardened runtime always (notarization requires it); a secure timestamp only with Developer ID (needs Apple's server).
+OPTS=(--options runtime)
+[[ "$IDENTITY" == "Developer ID"* ]] && OPTS+=(--timestamp)
+codesign --force "${OPTS[@]}" --sign "${IDENTITY:--}" "$APP"
 echo "Built $APP"
 
 if [ -n "${1:-}" ]; then

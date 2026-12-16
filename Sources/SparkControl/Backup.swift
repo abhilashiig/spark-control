@@ -263,6 +263,21 @@ enum Backup {
 
     """#
 
+    /// The folder in a copy error's "Fix with: sudo chown -R user: PATH", still shell-quoted by `printf %q`.
+    static func ownerFix(_ error: String) -> String? {
+        error.firstMatch(of: #/Fix with: sudo chown -R \S+: (.+)$/#).map { String($0.1) }
+    }
+
+    /// Hands `quoted` (from `ownerFix`) back to the user ($1:$2 under sudo). Only a real folder inside their home.
+    static func ownScript(_ quoted: String) -> String {
+        """
+        set -e; p=\(quoted); h=$(getent passwd "$1" | cut -d: -f6)
+        case "$p" in "$h"/?*) ;; *) echo "$p isn't in your home folder."; exit 1;; esac
+        [ -d "$p" ] && [ ! -L "$p" ] || { echo "$p isn't a folder."; exit 1; }
+        chown -R "$1:$2" -- "$p"
+        """
+    }
+
     /// Backs up each source in turn into `SparkBackups/<host>/<name>`. A folder keeps its name across backups through
     /// the `.spark-control` list (name, source, time of the last finished backup), written before copying so an
     /// interrupted backup resumes in the same folder. rsync copies only what changed and deletes nothing.

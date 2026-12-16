@@ -72,6 +72,14 @@ extension AppState {
         await backupRefresh()
     }
 
+    /// Gives root's files the copy tripped on back to the user, then clears the failed transfer.
+    func backupFixOwner(_ quoted: String, key: String, password: String? = nil) async -> String? {
+        if let e = await backupPrivileged((nil, Backup.ownScript(quoted)), password: password) { return e }
+        event("Fixed the owner of \(quoted)")
+        await backupDismiss(key)
+        return nil
+    }
+
     func backupDismiss(_ key: String) async {
         _ = await tfRun(Backup.dismissScript(key), timeout: 30)
         await backupRefresh(quick: true)
@@ -413,6 +421,10 @@ struct BackupView: View {
             if j.state == .running {
                 Button("Cancel") { Task { await state.backupCancel(key) } }
             } else {
+                if let p = Backup.ownerFix(j.last) {
+                    Button("Fix Owner") { run(title: "Fix Owner", button: "Fix") { await state.backupFixOwner(p, key: key, password: $0) } }
+                        .disabled(working)
+                }
                 Button("Dismiss") { Task { await state.backupDismiss(key) } }
             }
         }

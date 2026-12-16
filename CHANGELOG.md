@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- Backup: when a backup stops on files a container left owned by root, Fix Owner hands them back to you (asks for your Spark password if sudo needs it). Then back up again.
+
 ### Changed
 - The download is signed with Developer ID and notarized by Apple, so macOS opens it without the unidentified-developer warning.
 

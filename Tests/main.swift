@@ -1070,10 +1070,13 @@ for (name, s) in [("backup status", Backup.statusScript), ("backup prepare", Bac
                   ("backup eject", Backup.ejectScripts("/dev/sda1").user), ("backup eject root", Backup.ejectScripts("/dev/sda1").root),
                   ("backup format", Backup.formatScript(bkDrive)), ("backup add", Backup.addScript("~/it's $x")), ("backup remove", Backup.removeScript("~/x")),
                   ("backup run", Backup.backupScript(bkDrive, sources: ["hf", "~/a b"])), ("restore", Backup.restoreScript(bkSaved, merge: .replace)),
-                  ("backup list", Backup.listScript(mount: "/media/me/Models", path: ["spark1", "a'b $x"]))] {
+                  ("backup list", Backup.listScript(mount: "/media/me/Models", path: ["spark1", "a'b $x"])),
+                  ("backup own", Backup.ownScript(#"/home/me/a\ b\'c"#))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
+check(Backup.ownerFix("✗ 1 file in hub couldn't be copied (permission denied): x/y.json, owned by root. Fix with: sudo chown -R abhi: /home/abhi/.cache/hub/models--a\\ b")
+      == #"/home/abhi/.cache/hub/models--a\ b"# && Backup.ownerFix("✗ Copying hub failed: x") == nil, "copy error yields the folder to chown")
 check(Backup.formatScript(bkDrive).contains("grep -qw usb || {") && Backup.formatScript(bkDrive).contains("-L 'Models' \"$DEV\""),
       "format refuses non-USB devices and keeps the drive's name")
 // Format refuses a device that isn't the confirmed drive any more (stub lsblk: USB, the UUID and size from $LS).

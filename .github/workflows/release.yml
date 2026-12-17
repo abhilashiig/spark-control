@@ -29,23 +29,27 @@ jobs:
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" Resources/Info.plist
 
       # A throwaway keychain with a random password; the .p12 is deleted as soon as it's imported.
+      # Without a usable certificate the release still ships, ad-hoc signed and not notarized.
       - name: Import Developer ID certificate
         env:
           CERT_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           CERT_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
         run: |
+          skip() { echo "::warning::$1: the app is ad-hoc signed and not notarized"; rm -f "$RUNNER_TEMP/cert.p12"; exit 0; }
+          [ -n "$CERT_P12" ] || skip "No DEVELOPER_ID_P12 secret"
           KC="$RUNNER_TEMP/signing.keychain-db"
           KC_PASS="$(openssl rand -hex 24)"
-          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          printf '%s' "$CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12" || skip "DEVELOPER_ID_P12 isn't base64"
           security create-keychain -p "$KC_PASS" "$KC"
           security set-keychain-settings -lut 3600 "$KC"
           security unlock-keychain -p "$KC_PASS" "$KC"
-          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$CERT_PASSWORD" -T /usr/bin/codesign \
+            || skip "DEVELOPER_ID_P12 didn't import (wrong password or not a .p12)"
           rm -f "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
           security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
           ID="$(security find-identity -v -p codesigning "$KC" | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
-          [ -n "$ID" ] || { echo "DEVELOPER_ID_P12 holds no Developer ID Application identity"; exit 1; }
+          [ -n "$ID" ] || skip "DEVELOPER_ID_P12 holds no Developer ID Application identity"
           echo "SIGN_IDENTITY=$ID" >> "$GITHUB_ENV"
 
       - name: Build app
@@ -62,6 +66,7 @@ jobs:
 
       # Notarizing the DMG covers the app inside it; stapling lets Gatekeeper check the DMG offline.
       - name: Sign and notarize DMG
+        if: env.SIGN_IDENTITY != ''
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_API_KEY }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_API_KEY_ID }}
@@ -69,6 +74,7 @@ jobs:
         run: |
           DMG="SparkControl-$GITHUB_REF_NAME.dmg"
           codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
+          [ -n "$NOTARY_KEY" ] || { echo "::warning::No NOTARY_API_KEY secret: the DMG is signed but not notarized"; exit 0; }
           printf '%s' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
           AUTH=(--key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER")
           OUT="$(xcrun notarytool submit "$DMG" "${AUTH[@]}" --wait --timeout 30m --output-format json)"

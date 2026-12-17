@@ -95,6 +95,7 @@ struct ModelView: View {
                         .disabled(!r.enabled)
                     }
                 } else {
+                    if phase.isFailure { Button("Stop") { state.stop(r) }.buttonStyle(DesignButtonStyle(prominent: false, height: 34)) }
                     Button(phase.isFailure ? "Try again" : "Load model") { state.start(r) }
                         .buttonStyle(DesignButtonStyle(height: 34))
                         .disabled(!canStart(r))

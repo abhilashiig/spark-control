@@ -237,7 +237,8 @@ struct ModelsView: View {
         .onTapGesture(count: 2) { selection = .model(r.id) }
         .onTapGesture { picked = r.id }
         .contextMenu {
-            if p == .ready { Button("Stop") { state.stop(r) } } else { Button("Load") { state.start(r) }.disabled(!canStart(r)) }
+            if p != .ready { Button("Load") { state.start(r) }.disabled(!canStart(r)) }
+            if p == .ready || p.isFailure { Button("Stop") { state.stop(r) } }
             Button(r.favorite == nil ? "Add to Favourites" : "Remove from Favourites") { toggleFavorite(r) }
             Button("Settings and Benchmarks") { selection = .model(r.id) }
         }
@@ -382,9 +383,13 @@ struct ModelsView: View {
             }
         } else {
             VStack(spacing: 8) {
-                Button(p.isFailure ? "Try again" : "Load model") { state.start(r) }
-                    .buttonStyle(DesignButtonStyle())
-                    .disabled(!canStart(r))
+                HStack(spacing: 8) {
+                    Button(p.isFailure ? "Try again" : "Load model") { state.start(r) }
+                        .buttonStyle(DesignButtonStyle())
+                        .disabled(!canStart(r))
+                    // Clears a failed model, killing whatever of it is left on the Spark.
+                    if p.isFailure { Button("Stop") { state.stop(r) }.buttonStyle(DesignButtonStyle(prominent: false)) }
+                }
                 let stops = state.stopsToStart(r)
                 if canStart(r), !stops.isEmpty {
                     Text("Unloads \(Self.names(stops)) first")

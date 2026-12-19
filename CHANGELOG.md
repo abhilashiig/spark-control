@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.20.0] - 2026-12-19
+
 ### Added
 - llama.cpp for GGUF models, installed from the Hugging Face page's Tools. It runs a GGUF with the chat template inside the file and its vision projector, so models Ollama can't load yet (Muse Glimmer 1.5's GGUFs, for one) run. Each model gets its own port, so several can run side by side.
 

@@ -331,6 +331,31 @@ enum Backup {
         """)
     }
 
+    /// For a model download: copies each repo a mounted backup drive holds (any Spark's Hugging Face cache backup, at the
+    /// pinned revision) into the cache, adding only files the Spark lacks, so the download that follows fetches only what
+    /// the backup didn't have. Snapshots go first, so the download's progress (the snapshot's size, links followed)
+    /// counts blobs as they land. A copy that fails moves on to the next backup, then the download. Needs $H.
+    static func copyModels(_ repos: [TensorFold.Repo]) -> String {
+        #"""
+        frombackup() {
+          command -v rsync >/dev/null || return 0
+          lsblk -rno MOUNTPOINT 2>/dev/null | while IFS= read -r m; do
+            [ -n "$m" ] || continue; m=$(printf '%b' "$m")
+            for mf in "${m%/}"/\#(root)/*/.spark-control; do
+              [ -f "$mf" ] || continue
+              n=$(awk -F'\t' '$2 == "hf" {print $1; exit}' "$mf"); b="${mf%/*}/$n/$1"
+              [ -n "$n" ] && [ -d "$b/snapshots/$2" ] || continue
+              echo "› Copying $3 from the backup drive"
+              mkdir -p "$H/$1" && rsync -aH --ignore-existing "$b/snapshots" "$H/$1/" \
+                && rsync -aH --ignore-existing --exclude='*.incomplete' --exclude=.locks/ "$b/" "$H/$1/" && exit 0
+            done
+          done
+          true
+        }
+
+        """# + repos.map { "frombackup \(SSH.quote($0.cacheName)) \(SSH.quote($0.snapshot)) \(SSH.quote($0.id))\n" }.joined()
+    }
+
     /// rsync's progress2 line, `1,234,567  45%  110.25MB/s  0:01:23 (xfr#…)`, as `45% · 110.25MB/s · 0:01:23 left`.
     static func progress(_ line: String) -> String {
         let f = line.split(separator: " ")

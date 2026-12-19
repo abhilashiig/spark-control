@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- Downloading a TensorFold or vLLM model copies it from a backup drive plugged into the Spark when the backup has it, which is much faster than downloading it again. Anything the backup lacks still downloads from Hugging Face.
+
 ### Changed
 - TensorFold: Spark Control needs TensorFold 1.3.10 or newer again, since no model in its list needs 1.4.2 any more.
 

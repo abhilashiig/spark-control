@@ -489,7 +489,7 @@ enum TensorFold {
         }.joined(separator: " && ")
         let needsHF = m.downloads.contains { !$0.skip.isEmpty }
             ? #"{ [ -x "$HF" ] || { echo "✗ The Spark needs the Hugging Face CLI (hf) for this model: pip install -U huggingface_hub"; exit 1; }; } && "# : ""
-        let job = "\(needsHF)\(pulls) && touch \"$D/\(m.id).ok\""
+        let job = Backup.copyModels(m.downloads) + "\(needsHF)\(pulls) && touch \"$D/\(m.id).ok\""
         return """
         export D="\(dataDir)" TF="\(binary)" HF="$(command -v hf || echo "$HOME/.local/bin/hf")" H="\(hubDir)"
         mkdir -p "$D"; rm -f "$D/\(m.id).ok"

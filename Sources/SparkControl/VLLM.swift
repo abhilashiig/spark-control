@@ -326,7 +326,7 @@ enum VLLM {
         let fetch = m.patch.map { p in
             "curl -fsSL \(SSH.quote(p.url)) -o \"$D/\(m.key).py\" && echo '\(p.sha256)  '\"$D/\(m.key).py\" | sha256sum -c --quiet - && "
         } ?? ""
-        let job = HF.pruneFunction + pull + """
+        let job = HF.pruneFunction + Backup.copyModels(m.downloads) + pull + """
         if [ -x "$HF" ]; then
           export HF_HUB_CACHE="$H"
           \(localPulls)

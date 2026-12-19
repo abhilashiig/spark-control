@@ -1155,6 +1155,26 @@ let rsyncArgs = (try? String(contentsOf: bkHome.appending(path: "rsync-args"), e
 check(rsyncArgs.split(separator: "\n").count == 4 && !rsyncArgs.contains("--delete")
       && rsyncArgs.contains("--exclude=*.incomplete --exclude=.locks/ \(bkHome.path)/.cache/huggingface/hub/ \(bkMounted.mount!)/SparkBackups/spark1/huggingface-hub/")
       && rsyncArgs.contains("\(bkHome.path)/proj/ \(bkMounted.mount!)/SparkBackups/spark1/proj/"), "backups copy without deleting: \(rsyncArgs)")
+
+// A download first copies what a mounted backup drive holds at the pinned revision (any Spark's cache backup), adding only.
+let fbHome = bkHome.appending(path: "frombackup"), fbHub = fbHome.appending(path: "hub").path
+let fbCache = fbHome.appending(path: "My Drive/SparkBackups/other/models")
+for d in ["bin", "My Drive/SparkBackups/other/models/models--Org--A/snapshots/rev1"] {
+    try! FileManager.default.createDirectory(at: fbHome.appending(path: d), withIntermediateDirectories: true)
+}
+try! "models\thf\t1\n".write(to: fbCache.deletingLastPathComponent().appending(path: ".spark-control"), atomically: true, encoding: .utf8)
+for (n, body) in [("lsblk", #"printf '\n%s\n' "$(printf %s "$FB" | sed 's/ /\\x20/g')""#), ("rsync", #"echo "$*" >> "$FB/rsync-args""#)] {
+    try! "#!/bin/bash\n\(body)\n".write(to: fbHome.appending(path: "bin/\(n)"), atomically: true, encoding: .utf8)
+    try! FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fbHome.appending(path: "bin/\(n)").path)
+}
+let fbRun = bash("H=\(SSH.quote(fbHub))\n" + Backup.copyModels([.init(id: "Org/A", revision: "rev1"), .init(id: "Org/B", revision: "rev1"), .init(id: "Org/A", revision: "rev9")]),
+                 env: ["PATH": fbHome.path + "/bin:/usr/bin:/bin", "FB": fbHome.path + "/My Drive"])
+let fbArgs = (try? String(contentsOfFile: fbHome.path + "/My Drive/rsync-args", encoding: .utf8)) ?? ""
+let fbA = fbCache.appending(path: "models--Org--A").path
+check(fbRun.0 == 0 && fbRun.1 == "› Copying Org/A from the backup drive\n"
+      && fbArgs == "-aH --ignore-existing \(fbA)/snapshots \(fbHub)/models--Org--A/\n-aH --ignore-existing --exclude=*.incomplete --exclude=.locks/ \(fbA)/ \(fbHub)/models--Org--A/\n"
+      && TensorFold.downloadScript(TensorFold.catalog[0], binary: "tf").contains("frombackup ") && VLLM.downloadScript(VLLM.catalog[0]).contains("frombackup "),
+      "downloads copy a backed-up model first, only at its revision: \(fbRun.1) \(fbArgs)")
 check(Jobs.parse(bash(Jobs.lines("backup"), env: bkEnv).1, "backup").first?.state == .done, "the backup finished")
 var bkFull = bkEnv
 bkFull["BK_SIZE"] = "1,001"

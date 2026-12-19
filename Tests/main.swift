@@ -1374,6 +1374,10 @@ check(quants.first { $0.tag == "BF16" }.map { $0.split && $0.bytes == 60 && !$0.
 check(quants.first { $0.tag == "Q8_0" }.map { $0.shared && !$0.pullable } == true && quants.first { $0.tag == "Q4_K_M" }?.pullable == true,
       "a tag two files share can't be pulled")
 check(HF.quants([HF.File(path: "model-00001-of-00002.safetensors", size: 5)]).isEmpty, "no gguf, no quants")
+let muse = ["IQ2_M", "IQ2_S", "IQ2_XS", "IQ2_XXS", "IQ3_S", "IQ3_XXS", "IQ4_XS", "LoRA", "Q2_K", "Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
+    .map { HF.File(path: "Muse-Glimmer-1.5-30B-Uncensored-\($0).gguf", size: 1) }
+    + ["mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf", "imatrix.gguf"].map { HF.File(path: $0, size: 1) }
+check(HF.quants(muse).count == 13 && HF.quants(muse).allSatisfy(\.pullable), "a real GGUF repo lists every quant")
 let jobHome = FileManager.default.temporaryDirectory.appending(path: "selfcheck-jobs-\(getpid())")
 let jobBin = jobHome.appending(path: ".local/bin")
 try! FileManager.default.createDirectory(at: jobBin, withIntermediateDirectories: true)

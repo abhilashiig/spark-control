@@ -501,8 +501,8 @@ private struct GetModelPopover: View {
                     }
                 }
             }
-            .frame(maxHeight: 340)
-            .fixedSize(horizontal: false, vertical: quants.count < 9)
+            // A popover gives a ScrollView only its minimum height, so it's sized to its rows, up to ten.
+            .frame(height: min(CGFloat(quants.count), 10) * 37)
             if state.ollama?.version == nil {
                 Text("Install Ollama on the Ollama page first.").font(.caption).foregroundStyle(.orange)
             } else if result.gated {

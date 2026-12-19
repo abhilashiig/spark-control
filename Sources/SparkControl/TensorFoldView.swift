@@ -187,9 +187,15 @@ extension AppState {
         tfBusy = true
         tfLog = []
         defer { tfBusy = false }
+        let update = tf.vllm == "old"
         event("Pulling vLLM \(VLLM.version) on the Spark")
         let res = await tfRun(VLLM.pullScript, timeout: 3600, stream: "vLLM")
         event(res?.code == 0 ? "vLLM \(VLLM.version) installed" : "vLLM install failed")
+        // Models still on the older image stop, so it can go; they start on this version next time.
+        if res?.code == 0, update {
+            await tfStopIfServing(Set(VLLM.catalog.map(\.key)))
+            _ = await tfRun(VLLM.retiredScript, timeout: 300, stream: "vLLM")
+        }
         await tfRefresh()
     }
 
@@ -894,6 +900,10 @@ private struct VLLMEngineRow: View {
                 Button("Remove…") { removing = true }
                     .buttonStyle(PillButtonStyle(large: true, tint: .danger))
                     .disabled(state.route == nil)
+            } else if state.tf.vllm == "old" {
+                Button("Update") { Task { await state.vllmInstall() } }
+                    .buttonStyle(PillButtonStyle(filled: true, large: true))
+                    .disabled(state.route == nil)
             } else {
                 Button("Install") { Task { await state.vllmInstall() } }
                     .buttonStyle(PillButtonStyle(filled: true, large: true))
@@ -902,6 +912,8 @@ private struct VLLMEngineRow: View {
         } log: {
             if state.tf.vllm == "nodocker" {
                 Text("Docker isn't installed on the Spark. DGX OS includes it; install it to use vLLM.")
+            } else if state.tf.vllm == "old" {
+                Text("Stops running vLLM models once the new version is down.")
             } else if state.tf.vllm == "ready" {
                 Text("Docker image \(VLLM.image.prefix(40))…")
             }
@@ -910,7 +922,8 @@ private struct VLLMEngineRow: View {
 
     private var meta: String {
         if state.route == nil { return "Spark unreachable" }
-        return "v\(VLLM.version) · 26 GB · " + (state.tf.vllm == "ready" ? "installed" : "runs in Docker, no sudo")
+        let status = switch state.tf.vllm { case "ready": "installed"; case "old": "older version installed"; default: "runs in Docker, no sudo" }
+        return "v\(VLLM.version) · 27 GB · " + status
     }
 }
 

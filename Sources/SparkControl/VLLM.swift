@@ -4,9 +4,16 @@ import Foundation
 /// checkpoint itself, and the commands that serve them in Docker. Downloads, records and the API key share
 /// TensorFold's folders so both engines see the same Hugging Face cache.
 enum VLLM {
-    static let version = "0.33.0"
-    /// vllm/vllm-openai:v0.33.0 (multi-arch; the Spark pulls the arm64 build). Bump with `version`.
-    static let image = "vllm/vllm-openai@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e"
+    static let version = "0.36.0rc1"
+    /// vllm/vllm-openai:nightly-bbeefbde4d0914d96e92674cce4458e0bcce4b22 (0.36.0rc1.dev355, multi-arch; the Spark pulls the
+    /// arm64 build). A nightly because no release yet serves Qwen4 or Muse Glimmer 1.5. Bump with `version`.
+    static let image = "vllm/vllm-openai@sha256:2abda28d50bf84be954eb207cbe0f0bae70579b7c457761cdf0b4131b86e0c1e"
+    /// Images earlier versions pulled: 0.33.0, and the Qwen4 and Inkling previews. Update removes them.
+    static let retiredImages = [
+        "vllm/vllm-openai@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
+        "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
+        "vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e",
+    ]
     /// Each model runs in its own container, so several can run side by side.
     static func container(_ served: String) -> String { "spark-vllm-" + served }
     /// What vLLM's --gpu-memory-utilization is a fraction of on a GB10 (torch's 124,544 MiB).
@@ -112,8 +119,6 @@ enum VLLM {
 
     static let qwenParsers = ["--reasoning-parser", "qwen3", "--enable-auto-tool-choice", "--tool-call-parser", "qwen3_coder"]
     static let qwen4Parsers = ["--reasoning-parser", "qwen4", "--enable-auto-tool-choice", "--tool-call-parser", "qwen4"]
-    /// vllm/vllm-openai:qwen4 (multi-arch amd64 + arm64-cu132), pinned by digest.
-    static let qwen4Image = "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286"
     static let qwen4Spec = #""method":"mtp","index_share_for_mtp_iteration":true"#
     /// An NVFP4 copy of the drafter's output layer, read on every draft step.
     static let qwen4FastSpec = qwen4Spec + #","draft_lm_head_quantization":"nvfp4""#
@@ -129,8 +134,8 @@ enum VLLM {
 
     /// Checkpoints that fit one GB10 and carry MTP. Sources for each suggestion are in the README.
     static let catalog: [Model] = [
-        // No vLLM release serves Qwen4 yet: vLLM's qwen4 preview image, pinned by digest (multi-arch amd64 + arm64-cu132).
-        // FP8 KV cache: the image has no CAKE kernels for an NVFP4 one on SM12x. All measured on a GB10.
+        // All measured on a GB10 on vLLM's qwen4 preview image (sha256:63a160da…), before the shared image moved to the
+        // nightly. FP8 KV cache: that image had no CAKE kernels for an NVFP4 one on SM12x.
         // OG: vLLM's official recipe (recipes.vllm.ai/Qwen/Qwen4-35B-A3B), MTP x3. 39.7 GB FP8 weights + the 20.5 GB FP8
         // N-gram table in host RAM (the same unified memory). 2026-12-04, 262k: 74.2 GiB besides the KV cache.
         // Lore: OG plus an NVFP4 copy of the drafter's lm_head (decode 36 → 45 tok/s) and 16384 batched tokens (30k-token
@@ -147,7 +152,6 @@ enum VLLM {
         // 76/121/168 → 90/144/204; prefill, time to first token and memory unchanged.
         Model(id: "qwen4-35b-a3b", name: "Qwen4 35B-A3B",
               repo: .init(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c"),
-              image: qwen4Image,
               suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
               flags: qwen4Flags + bigPrefill + ["--moe-backend", "triton"] + qwen4Yap,
@@ -173,12 +177,11 @@ enum VLLM {
         // first token and memory unchanged.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
               repo: .init(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "b5e5f103d0413640b83981af5b9cb932fd0e6d53"),
-              image: qwen4Image,
               suggested: 3, spec: qwen4FastSpec,
               parsers: qwen4Parsers,
               flags: modelopt + qwen4Flags + bigPrefill + qwen4Yap,
               window: 1_048_576, memoryGB: 54, baseGB: 30.9, kvGBPerMillion: 15.3,
-              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 54 GB for the full window; Lore and OG start at 262k in 81 GB. Validated on SGLang; served on vLLM's Qwen4 preview image (11 GB) with --quantization modelopt_mixed.",
+              note: "RadixArk ModelOpt NVFP4 routed experts + FP8 N-gram table with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 54 GB for the full window; Lore and OG start at 262k in 81 GB. Validated on SGLang; served with --quantization modelopt_mixed.",
               modes: [
                 .init(mode: .lore, spec: qwen4FastSpec, flags: modelopt + qwen4Flags + bigPrefill, startWindow: 262_144, memoryGB: 81,
                       baseGB: 67.0, kvGBPerMillion: 14.55),
@@ -215,23 +218,20 @@ enum VLLM {
               repo: .init(id: "nvidia/Gemma-4-26B-A4B-NVFP4", revision: "a19cfe00be84568a6867111c9a68c9c44fdcffe6"),
               drafter: .init(id: "google/gemma-4-26B-A4B-it-assistant"), memoryGB: 45,
               note: "NVIDIA NVFP4 with Google's MTP assistant. Two drafted tokens measured 1.7–1.8× over none on a GB10, and beat four."),
-        // No vLLM release serves it yet (0.35.0 will): vLLM's inkling-2-mini image, pinned by digest. Flags and
-        // drafts from vLLM's DGX Spark recipe; memory is the default, not measured here yet.
+        // Flags and drafts from vLLM's DGX Spark recipe. Memory measured on vLLM's inkling-2-mini preview image (sha256:c2dc759f…).
         Model(id: "inkling-2-mini", name: "Inkling 2 Mini 26B-A3B",
               repo: .init(id: "thinkingmachines/Inkling-2-Mini", revision: "ed40e7da625f594fc9c4990f5f66be24873c22d7"),
-              image: "vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e",
               suggested: 7, spec: #""method":"dspark","draft_sample_method":"probabilistic""#, fixedDrafts: true,
               parsers: ["--reasoning-parser", "inkling", "--enable-auto-tool-choice", "--tool-call-parser", "inkling"],
               // 512k at 0.38: 46.22 GiB granted, 21.69 GiB left for the KV cache, 22.41 GiB needed (2026-11-21).
               window: 1_048_576, startWindow: 262_144, baseGB: 26.3, kvGBPerMillion: 48.1,
-              note: "Thinking Machines' looped MoE with images, NVFP4 + MXFP8, 1M-token window; starts at 262k. Runs on vLLM's preview image (11 GB more), which Download pulls and Delete removes; the vLLM install above isn't needed."),
-        // No vLLM release serves 1.5 yet: tonyd2wild's DGX Spark recipe, a vLLM nightly plus muse_glimmer.py from
-        // the open draft PR #75696 at 9a768a06. Their GB10 run: 24.7 GiB weights + runtime, 8.3 GiB peak activations,
+              note: "Thinking Machines' looped MoE with images, NVFP4 + MXFP8, 1M-token window; starts at 262k."),
+        // No vLLM release serves 1.5 yet: tonyd2wild's DGX Spark recipe, this nightly plus muse_glimmer.py from
+        // the open draft PR #75696 at 9a768a06 (the path below is this image's). Their GB10 run: 24.7 GiB weights + runtime, 8.3 GiB peak activations,
         // FP8 KV 64.3 GiB = 9.62M tokens (2026-12). Not measured here yet.
         Model(id: "muse-glimmer-1.5-30b", name: "Muse Glimmer 1.5 30B",
               repo: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4", revision: "10be8b0abc62ea899ac715f7d9ad29517b203604"),
               drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
-              image: "vllm/vllm-openai@sha256:2abda28d50bf84be954eb207cbe0f0bae70579b7c457761cdf0b4131b86e0c1e",
               patch: .init(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
                            sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
                            path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py"),
@@ -239,16 +239,17 @@ enum VLLM {
               parsers: ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"],
               flags: ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"],
               window: 1_048_576, memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6,
-              note: "Meta's dense 30B with images, NVFP4, FP8 KV cache, DFlash-2 drafts and a 1M-token window. Runs on a vLLM nightly image with the model file from a draft vLLM PR; Download fetches both. Reasoning can't be switched off, and response_format isn't enforced."),
+              note: "Meta's dense 30B with images, NVFP4, FP8 KV cache, DFlash-2 drafts and a 1M-token window. Runs with the model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced."),
     ]
 
     static func model(_ id: String?) -> Model? { catalog.first { $0.id == id } }
 
     // MARK: Status, install, download
 
-    /// Lines for TensorFold's status script: whether the image is pulled, and `m` per model.
+    /// Lines for TensorFold's status script: whether the image is pulled (`old`: only an earlier version's), and `m` per model.
     static var statusLines: String {
-        "docker image inspect \(image) >/dev/null 2>&1 && echo 'VLLM|ready' || { command -v docker >/dev/null && echo 'VLLM|none' || echo 'VLLM|nodocker'; }\n"
+        "if docker image inspect \(image) >/dev/null 2>&1; then echo 'VLLM|ready'; elif ! command -v docker >/dev/null; then echo 'VLLM|nodocker'; "
+            + "elif docker image inspect \(retiredImages.joined(separator: " ")) 2>/dev/null | grep -q '\"Id\"'; then echo 'VLLM|old'; else echo 'VLLM|none'; fi\n"
             + catalog.map { m in
                 (m.image.map { "IMG=\(SSH.quote($0)) " } ?? "") + "m \(SSH.quote(m.key)) " + m.downloads.map { SSH.quote($0.cacheName + "@" + $0.snapshot) }.joined(separator: " ") + "\n"
             }.joined()
@@ -258,13 +259,17 @@ enum VLLM {
     set -eo pipefail
     command -v docker >/dev/null || { echo "✗ Docker isn't installed on the Spark."; exit 1; }
     docker info >/dev/null 2>&1 || { echo "✗ This user can't run Docker. Add it to the docker group: sudo usermod -aG docker $USER"; exit 1; }
-    echo "› Pulling vLLM \(version) (about 26 GB on disk)"
+    echo "› Pulling vLLM \(version) (about 27 GB on disk)"
     docker pull \(image) 2>&1 | grep --line-buffered -v -E 'Waiting|Downloading|Extracting|Verifying|Pulling fs layer' || true
     docker image inspect \(image) >/dev/null
     echo "› vLLM \(version) is ready"
     """
 
-    static let removeScript = "docker ps -aq --filter name=^spark-vllm | xargs -r docker rm -f >/dev/null 2>&1; docker rmi \(image) && echo '› Removed the vLLM image'"
+    static let removeScript = "docker ps -aq --filter name=^spark-vllm | xargs -r docker rm -f >/dev/null 2>&1; docker rmi \(image) && echo '› Removed the vLLM image'; "
+        + retiredScript
+
+    /// Removes the images earlier versions pulled, once no container uses them.
+    static let retiredScript = "for i in \(retiredImages.joined(separator: " ")); do docker rmi $i >/dev/null 2>&1 && echo '› Removed an older vLLM image'; done; true"
 
     /// Downloads with the Spark's `hf` CLI when installed (using the host's network, DNS and xet cache),
     /// falling back to `hf` inside the vLLM image so the Spark needs nothing else installed, as the Spark's
@@ -398,9 +403,11 @@ enum VLLM {
             command = command.replacing(try! Regex(" " + NSRegularExpression.escapedPattern(for: m.repo.id) + " --revision [0-9a-f]{40}"),
                                         with: " \(m.repo.id) --revision \(rev)")
         }
-        // The Qwen4 image's NVFP4 KV cache needs CAKE kernels it doesn't ship on SM12x (GB10), so the model
-        // fails to load. FP8 needs more memory, so lift those commands to the entry's.
-        if m.runImage == qwen4Image, command.contains(" --kv-cache-dtype nvfp4") {
+        // An older vLLM image: serve this version's.
+        command = command.replacing(try! Regex(" vllm/vllm-openai@sha256:[0-9a-f]{64} "), with: " \(m.runImage) ")
+        // The Qwen4 preview image's NVFP4 KV cache needed CAKE kernels it didn't ship on SM12x (GB10), so the model
+        // failed to load. FP8 needs more memory, so lift those commands to the entry's. Untested on the nightly.
+        if m.parsers == qwen4Parsers, command.contains(" --kv-cache-dtype nvfp4") {
             command = command.replacingOccurrences(of: " --kv-cache-dtype nvfp4", with: " --kv-cache-dtype fp8")
             if (memoryFraction(of: command) ?? 0) * gb10Memory / 1e9 < m.memoryGB - 0.5 { command = withMemory(command, m.memoryGB) }
         }

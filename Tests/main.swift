@@ -541,28 +541,35 @@ check(VLLM.startCommand(vg, port: 1, name: "g").contains(#"'{"method":"mtp","mod
       "Gemma drafts from its assistant checkpoint")
 check(VLLM.catalog.allSatisfy { $0.repo.revision?.count == 40 } && Set(VLLM.catalog.map(\.key)).isDisjoint(with: tfIDs),
       "vLLM models are pinned and their records don't clash with TensorFold's")
-// A model on its own vLLM image: started, downloaded, deleted and checked with that image, and drafts its own way
+// Inkling runs on the shared image and drafts its own way
 let vi = VLLM.model("inkling-2-mini")!, viStart = VLLM.startCommand(vi, port: 1, name: "i")
-check(viStart.contains(vi.image! + " thinkingmachines/Inkling-2-Mini") && !viStart.contains(VLLM.image)
-      && viStart.contains(#"'{"method":"dspark","draft_sample_method":"probabilistic","num_speculative_tokens":7}'"#) && VLLM.drafts(of: viStart) == 7
-      && VLLM.downloadScript(vi).contains("docker pull " + vi.image!) && VLLM.deleteScript(vi).contains("docker rmi " + vi.image!)
-      && VLLM.statusLines.contains("IMG='" + vi.image! + "' m 'vllm-inkling-2-mini'") && !VLLM.downloadScript(vg).contains("docker pull"),
-      "Inkling runs, downloads and deletes with its own image; other models use the shared one")
+check(viStart.contains(VLLM.image + " thinkingmachines/Inkling-2-Mini")
+      && viStart.contains(#"'{"method":"dspark","draft_sample_method":"probabilistic","num_speculative_tokens":7}'"#) && VLLM.drafts(of: viStart) == 7,
+      "Inkling runs on the shared image with DSpark x7")
+// A model on its own vLLM image: started, downloaded, deleted and checked with that image
+var vx = vi; vx.image = "vllm/vllm-openai@sha256:" + String(repeating: "e", count: 64)
+check(VLLM.startCommand(vx, port: 1, name: "x").contains(vx.image! + " thinkingmachines/Inkling-2-Mini")
+      && VLLM.downloadScript(vx).contains("docker pull " + vx.image!) && VLLM.deleteScript(vx).contains("docker rmi " + vx.image!)
+      && !VLLM.downloadScript(vg).contains("docker pull") && VLLM.catalog.allSatisfy { $0.image == nil },
+      "a model with its own image runs, downloads and deletes with it; every catalog model uses the shared one")
+// Saved commands on an older image move to this one; an older image alone reads as an update
+check(VLLM.retiredImages.allSatisfy { old in VLLM.synced(viStart.replacingOccurrences(of: VLLM.image, with: old), model: vi.id) == VLLM.synced(viStart, model: vi.id) }
+      && !VLLM.retiredImages.contains(VLLM.image) && VLLM.statusLines.contains("then echo 'VLLM|old'")
+      && VLLM.removeScript.contains(VLLM.retiredImages[0]) && VLLM.retiredScript.contains(VLLM.retiredImages[2]),
+      "saved commands on an older vLLM image move to this one, and Update and Remove clear the older images")
 // A model with a patched model file: Download fetches and checks it, Start mounts it, Delete removes it
 let vm = VLLM.model("muse-glimmer-1.5-30b")!, vmStart = VLLM.startCommand(vm, port: 1, name: "m")
-check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + vm.image!)
+check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + VLLM.image)
       && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
       && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
       "Muse Glimmer mounts its patched model file; other models don't")
 let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
-check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
+check(vq4Start.contains(VLLM.image + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")
       && vq4Start.contains("--trust-remote-code --disable-flashinfer-autotune --kv-cache-dtype fp8 --attention-config.indexer_kv_dtype fp8 --max-model-len 262144 --gpu-memory-utilization 0.75")
       && vq4Start.hasSuffix(#" --speculative-config '{"method":"mtp","index_share_for_mtp_iteration":true,"num_speculative_tokens":3}'"#)
-      && VLLM.drafts(of: vq4Start) == 3 && VLLM.contextOptions(vq4) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576]
-      && VLLM.downloadScript(vq4).contains("docker pull " + vq4.image!) && VLLM.deleteScript(vq4).contains("docker rmi " + vq4.image!)
-      && VLLM.statusLines.contains("IMG='" + vq4.image! + "' m 'vllm-qwen4-35b-a3b'"),
-      "Qwen4 35B-A3B OG is vLLM's recipe on its preview image: qwen4 parsers, FP8 KV cache, MTP x3, 262k in 98 GB")
+      && VLLM.drafts(of: vq4Start) == 3 && VLLM.contextOptions(vq4) == [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576],
+      "Qwen4 35B-A3B OG is vLLM's recipe: qwen4 parsers, FP8 KV cache, MTP x3, 262k in 98 GB")
 check(VLLM.synced(vq4Start.replacingOccurrences(of: vq4.repo.revision!, with: "4d35041fcd017a5608bd83bb65388757919d029c"), model: vq4.id, mode: .og)
         .contains("Qwen/Qwen4-35B-A3B-FP8 --revision " + vq4.repo.revision!)
       && VLLM.downloadScript(vq4).contains(#"hfprune '\''models--Qwen--Qwen4-35B-A3B-FP8'\'' '\''"# + vq4.repo.revision! + #"'\''"#),
@@ -596,7 +603,7 @@ check(vq4Yap == vq4Lore.replacingOccurrences(of: " --max-model-len 262144 --gpu-
       && vq4.tuned(.yap) == vq4 && vq4.modeChoices == [.yap, .lore, .og] && VLLM.model("qwen4-35b-a3b-fast") == nil,
       "Qwen4 Yap, the default, is Lore plus triton, an FP8 trunk and the N-gram table on disk, at 1M in 70 GB; the Fast entry is gone")
 let vq4n = VLLM.model("qwen4-35b-a3b-nvfp4")!, vq4nStart = VLLM.startCommand(vq4n.tuned(.og), port: 18306, name: "qwen4-35b-a3b-nvfp4")
-check(vq4nStart.contains(vq4n.image! + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision b5e5f103d0413640b83981af5b9cb932fd0e6d53")
+check(vq4nStart.contains(VLLM.image + " RadixArk/Qwen4-35B-A3B-NVFP4 --revision b5e5f103d0413640b83981af5b9cb932fd0e6d53")
       && vq4nStart.contains("--quantization modelopt_mixed --trust-remote-code")
       && VLLM.drafts(of: vq4nStart) == 3 && VLLM.context(of: vq4nStart) == 262_144 && VLLM.memoryFraction(of: vq4nStart) == 0.62,
       "RadixArk Qwen4 NVFP4 OG runs on the Qwen4 preview image with --quantization modelopt_mixed and MTP x3")
@@ -652,7 +659,7 @@ check(VLLM.memoryFraction(of: viStart) == 0.38 && VLLM.memoryFraction(of: VLLM.f
 check(viRecipe.hasReasoning && viRecipe.takesImages, "Inkling counts as reasoning (its --reasoning-parser) and takes images")
 viRecipe.reasoning = false
 check(!viRecipe.hasReasoning, "the reasoning toggle still overrides the guess")
-for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 download", VLLM.downloadScript(vq4)), ("qwen4 delete", VLLM.deleteScript(vq4)), ("qwen4 nvfp4 start", vq4nStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript),
+for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 download", VLLM.downloadScript(vq4)), ("qwen4 delete", VLLM.deleteScript(vq4)), ("qwen4 nvfp4 start", vq4nStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript), ("vllm retired", VLLM.retiredScript),
                   ("vllm download", VLLM.downloadScript(vg)), ("vllm delete", VLLM.deleteScript(vg))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")

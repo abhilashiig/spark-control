@@ -6,7 +6,10 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ## [Unreleased]
 
 ### Added
-- vLLM: Muse Glimmer 1.5 30B (NVFP4, images, DFlash-2 drafts, 1M-token window), on a vLLM nightly with the model file from a draft vLLM PR. Download fetches both.
+- vLLM: Muse Glimmer 1.5 30B (NVFP4, images, DFlash-2 drafts, 1M-token window), with the model file from a draft vLLM PR, which Download fetches.
+
+### Changed
+- vLLM moves to 0.36.0rc1 (a nightly), one image for every model: Qwen4 and Inkling 2 Mini no longer download their own. On a Spark with the older image, the vLLM page shows Update, which pulls the new one, stops running vLLM models and removes the older images.
 
 ## [1.18.1] - 2026-12-18
 

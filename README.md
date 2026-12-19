@@ -34,7 +34,7 @@ your Mac, while the Spark does the heavy lifting.
 
 | On your own | With Spark Control |
 |---|---|
-| Install vLLM, TensorFold and ComfyUI by hand | One click each, on the Spark |
+| Install vLLM, TensorFold, ComfyUI and Unsloth by hand | One click each, on the Spark |
 | Hunt for flags, quantizations and drafts that work on a GB10 | Models come tuned and measured on one |
 | SSH in, find the start script, remember the flags | Press ▶︎ |
 | Which model is running? On which port? | One table, one URL: `http://localhost:18080/v1` |
@@ -116,6 +116,7 @@ Chats get a title automatically, and you can edit and resend any message.
   choose to it, into a folder named after the Spark. Only what changed is copied and nothing on the drive is
   ever deleted. A drive in another format can be erased as ext4 from the app, after you confirm. Restore any backup, even another Spark's, and pick how it merges with what's already there. Downloading a model copies it from the drive when a backup has it.
 - **ComfyUI** for image generation: installed and started on the Spark, opened in your browser.
+- **Unsloth Studio** for fine-tuning: installed and started on the Spark the same way, opened in your browser.
 
 <img src="docs/screenshots/light/comfyui.png" width="860" alt="The ComfyUI page: start the server and download starter image models">
 
@@ -156,7 +157,7 @@ print(reply.choices[0].message.content)
 
 - **Everything stays between your Mac and your Spark.** No accounts, no telemetry, no cloud.
 - The app reaches the Spark over **SSH with your own key**, and its models over your network or Tailscale.
-- **Services without a login stay private:** ComfyUI and the DGX Dashboard listen only on the Spark itself
+- **Web UIs stay private:** ComfyUI, Unsloth Studio and the DGX Dashboard listen only on the Spark itself
   and are reached through SSH tunnels.
 - **Nothing is installed on the Spark unless you ask for it**, and only Ollama's installer and
   mounting or formatting a backup drive need `sudo` (your password is used once and never stored).

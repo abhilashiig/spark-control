@@ -730,6 +730,29 @@ check(cst.comfyVersion == "v0.45.0" && cst.comfyRunning && cst.models["comfy-z-i
 check(ComfyUI.catalog.allSatisfy { m in m.files.allSatisfy { f in f.url.contains(try! Regex("/resolve/[0-9a-f]{40}/")) && f.url.hasSuffix("/" + (f.path as NSString).lastPathComponent) } }
       && ComfyUI.startScript.contains("--listen 127.0.0.1") && ComfyUI.startScript.contains("TORCH_DISABLE_NATIVE_JIT=1 nohup") && !ComfyUI.catalog.contains { $0.template.isEmpty }, "ComfyUI models are pinned and the server stays on the Spark's loopback")
 
+// Unsloth Studio
+for (name, s) in [("unsloth install", Unsloth.installScript), ("unsloth remove", Unsloth.removeScript),
+                  ("unsloth start", Unsloth.startScript), ("unsloth stop", Unsloth.stopCommand), ("unsloth status", Unsloth.statusLines)] {
+    let (code, out) = bash(s, syntaxOnly: true)
+    check(code == 0, "\(name) script parses: \(out)")
+}
+let ust = TensorFold.parseStatus("UNSLOTH|2026.12.12|running")
+check(ust.unslothVersion == "2026.12.12" && ust.unslothRunning && TensorFold.parseStatus("UNSLOTH||").unslothVersion == nil,
+      "Unsloth status parses")
+check(Unsloth.startScript.contains("studio -H 127.0.0.1 -p \(Unsloth.port)") && Unsloth.installer.contains(try! Regex("/[0-9a-f]{40}/install\\.sh$")),
+      "Unsloth Studio stays on the Spark's loopback and its installer is pinned")
+// The pattern finds Studio however it was launched, and not the scripts that look for it.
+let usPattern = Unsloth.serverPattern.replacingOccurrences(of: "'", with: "'\\''")
+let usMatch = bash("""
+for a in '/home/a/.local/share/spark-control/unsloth/unsloth_studio/bin/python /home/a/.local/share/spark-control/unsloth/unsloth_studio/bin/unsloth studio -H 127.0.0.1 -p 8890' \\
+         '/home/a/.local/share/spark-control/unsloth/unsloth_studio/bin/python /home/a/.local/share/spark-control/unsloth/unsloth_studio/lib/python3.12/site-packages/studio/backend/run.py --host 127.0.0.1' \\
+         'bash -c sh /home/a/.local/share/spark-control/unsloth/install.sh' \\
+         \(SSH.quote("bash -c " + Unsloth.startScript)); do
+  echo "$a" | grep -Eq '\(usPattern)' && echo y || echo n
+done
+""").1.trimmingCharacters(in: .whitespacesAndNewlines)
+check(usMatch == "y\ny\nn\nn", "Unsloth's server pattern matches only Studio: \(usMatch)")
+
 // Spark monitor, from a GB10's real output
 let mon1 = SparkMonitor.parse("""
 MEM|127533224 91119260 16777212 16776892 

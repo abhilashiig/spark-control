@@ -198,6 +198,9 @@ enum TensorFold {
         /// ComfyUI's installed release (nil when it isn't installed) and whether its server runs.
         var comfyVersion: String?
         var comfyRunning = false
+        /// Unsloth Studio's installed `unsloth` version (nil when it isn't installed) and whether it runs.
+        var unslothVersion: String?
+        var unslothRunning = false
         /// The managed engine has libjpeg-turbo in its lib/, so --vision serves JPEG images.
         var jpeg = false
     }
@@ -245,7 +248,7 @@ enum TensorFold {
         for m in catalog {
             s += "m \(SSH.quote(m.id)) " + m.downloads.map { SSH.quote($0.cacheName + "@" + $0.snapshot) }.joined(separator: " ") + "\n"
         }
-        return s + VLLM.statusLines + ComfyUI.statusLines
+        return s + VLLM.statusLines + ComfyUI.statusLines + Unsloth.statusLines
     }
 
     static func parseStatus(_ output: String) -> Status {
@@ -266,6 +269,9 @@ enum TensorFold {
             case "COMFY" where f.count >= 3:
                 st.comfyVersion = f[1].isEmpty ? nil : f[1]
                 st.comfyRunning = f[2] == "running"
+            case "UNSLOTH" where f.count >= 3:
+                st.unslothVersion = f[1].isEmpty ? nil : f[1]
+                st.unslothRunning = f[2] == "running"
             case "VLLM" where f.count >= 2:
                 st.vllm = f[1]
             case "FREE" where f.count >= 2:

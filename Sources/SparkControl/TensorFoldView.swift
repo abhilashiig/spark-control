@@ -311,6 +311,63 @@ extension AppState {
         comfyTunnel = nil
     }
 
+    func unslothInstall() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        event("Installing Unsloth Studio on the Spark")
+        let res = await tfRun(Unsloth.installScript, timeout: 3600, stream: "Unsloth Studio")
+        event(res?.code == 0 ? "Unsloth Studio installed" : "Unsloth Studio install failed")
+        await tfRefresh()
+    }
+
+    func unslothRemove() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        unslothCloseTunnel()
+        let res = await tfRun(Unsloth.removeScript, timeout: 300, stream: "Unsloth Studio")
+        event(res?.code == 0 ? "Unsloth Studio removed" : "Removing Unsloth Studio failed")
+        await tfRefresh()
+    }
+
+    /// Starts Studio if needed and opens it in the browser through the SSH tunnel. Nothing is stopped for it:
+    /// it holds little memory until a run starts, and how much a run takes is up to the settings chosen there.
+    func unslothOpen() async {
+        guard !unslothBusy, let target = sshTarget else { return }
+        unslothBusy = true
+        defer { unslothBusy = false }
+        if !tf.unslothRunning {
+            event("Starting Unsloth Studio")
+            let res = await tfRun(Unsloth.startScript, timeout: 320, stream: "Unsloth Studio")
+            await tfRefresh()
+            guard res?.code == 0 else {
+                event("Unsloth Studio didn't start")
+                return
+            }
+        }
+        guard await tunnel(\.unslothTunnel, to: target, local: Unsloth.localPort, remote: Unsloth.port,
+                           name: "Unsloth Studio", probe: "/api/health") else { return }
+        NSWorkspace.shared.open(URL(string: "http://127.0.0.1:\(Unsloth.localPort)/")!)
+    }
+
+    func unslothStop() async {
+        guard !unslothBusy else { return }
+        unslothBusy = true
+        defer { unslothBusy = false }
+        _ = await tfRun(Unsloth.stopCommand, timeout: 30)
+        unslothCloseTunnel()
+        event("Unsloth Studio stopped")
+        await tfRefresh()
+    }
+
+    func unslothCloseTunnel() {
+        unslothTunnel?.process.terminate()
+        unslothTunnel = nil
+    }
+
     func vllmAddRecipe(_ m: VLLM.Model) async -> UUID? {
         guard let device = config.device, let key = await sparkAPIKey() else { return nil }
         let taken = { (x: String) in self.config.recipes.contains { $0.answers(to: x) } }
@@ -467,6 +524,72 @@ struct ComfyView: View {
             Button("Remove", role: .destructive) { Task { await state.comfyRemove() } }
         } message: {
             Text("Stops ComfyUI and deletes it from the Spark with its Python environment and every model in its models folder. This can't be undone.")
+        }
+    }
+}
+
+struct UnslothView: View {
+    @Environment(AppState.self) private var state
+    @State private var deleting: CatalogItem?
+    @State private var removing = false
+    @State private var stopping = false
+
+    var body: some View {
+        let version = state.tf.unslothVersion
+        let running = state.tf.unslothRunning
+        VStack(alignment: .leading, spacing: 0) {
+            EngineHero(symbol: "graduationcap", title: "Unsloth Studio",
+                       description: "Fine-tune models on the Spark, opened in your browser.",
+                       meta: state.route == nil ? "Spark unreachable"
+                           : version.map { "v\($0) · installed by Spark Control" }
+                           ?? "v\(Unsloth.version) or newer · Unsloth's installer, no sudo") {
+                if state.tfBusy {
+                    ProgressView().controlSize(.small)
+                } else if let version {
+                    if version.compare(Unsloth.version, options: .numeric) == .orderedAscending {
+                        Button("Update") { Task { await state.unslothInstall() } }
+                            .buttonStyle(PillButtonStyle(large: true)).disabled(state.route == nil)
+                    }
+                    Button("Remove…") { removing = true }
+                        .buttonStyle(PillButtonStyle(large: true, tint: .danger)).disabled(state.route == nil)
+                } else {
+                    Button("Install") { Task { await state.unslothInstall() } }
+                        .buttonStyle(PillButtonStyle(filled: true, large: true)).disabled(state.route == nil)
+                }
+            } log: {}
+
+            if version != nil {
+                CatalogSection("Server",
+                               "Starting a model never stops Studio, so stop the models you don't need before a training run.", grid: false) {
+                    HStack(spacing: 12) {
+                        Circle().fill(running ? Color.running : Color.clear)
+                            .overlay { if !running { Circle().strokeBorder(Color(light: 0xAEAEB2, dark: 0x636366), lineWidth: 1.5) } }
+                            .frame(width: 7, height: 7)
+                        Text(running ? "Running" : "Stopped").font(.system(size: 13)).foregroundStyle(Color.text)
+                        Spacer()
+                        if state.unslothBusy { ProgressView().controlSize(.small) }
+                        if running {
+                            Button("Stop…") { stopping = true }
+                                .buttonStyle(PillButtonStyle()).disabled(state.unslothBusy || state.tfBusy)
+                        }
+                        Button(running ? "Open in Browser" : "Start and Open") { Task { await state.unslothOpen() } }
+                            .buttonStyle(PillButtonStyle(filled: true))
+                            .disabled(state.unslothBusy || state.tfBusy || state.route == nil)
+                    }
+                    .card(padding: 18)
+                }
+            }
+        }
+        .catalogPage("Unsloth Studio", deleting: $deleting)
+        .confirmationDialog("Stop Unsloth Studio?", isPresented: $stopping) {
+            Button("Stop", role: .destructive) { Task { await state.unslothStop() } }
+        } message: {
+            Text("A training run in progress ends without saving.")
+        }
+        .confirmationDialog("Remove Unsloth Studio from the Spark?", isPresented: $removing) {
+            Button("Remove", role: .destructive) { Task { await state.unslothRemove() } }
+        } message: {
+            Text("Stops Studio and deletes it from the Spark with its datasets, checkpoints and exported models. This can't be undone.")
         }
     }
 }

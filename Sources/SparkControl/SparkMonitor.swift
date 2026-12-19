@@ -89,6 +89,7 @@ enum SparkMonitor {
     static func processName(_ args: String) -> String {
         let a = args.lowercased()
         if a.contains("comfyui") { return "ComfyUI" }
+        if a.contains("spark-control/unsloth/") { return "Unsloth" }
         if a.contains("tensorfold") { return "TensorFold" }
         if a.contains("vllm") { return "vLLM" }
         if a.contains("sglang") { return "SGLang" }
@@ -111,7 +112,7 @@ enum SparkMonitor {
     /// Only what Spark Control knows lives on the Spark: model caches and engine installs.
     static let storageScript = #"""
     H="${HF_HUB_CACHE:-${HF_HOME:-$HOME/.cache/huggingface}/hub}"
-    for p in "Hugging Face cache|$H" "ComfyUI|$HOME/.local/share/spark-control/comfyui" "TensorFold|$HOME/.local/share/spark-control/tensorfold"; do
+    for p in "Hugging Face cache|$H" "ComfyUI|$HOME/.local/share/spark-control/comfyui" "Unsloth|$HOME/.local/share/spark-control/unsloth" "TensorFold|$HOME/.local/share/spark-control/tensorfold"; do
       d=${p#*|}; [ -d "$d" ] && echo "DU|${p%%|*}|$(du -sb "$d" 2>/dev/null | cut -f1)"
     done
     docker system df --format '{{.Type}}|{{.Size}}' 2>/dev/null | sed -n 's/^Images|/DOCKER|/p'

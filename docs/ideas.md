@@ -1,6 +1,6 @@
 # Ideas
 
-## Unsloth for fine-tuning (parked 2026-12-19)
+## Unsloth for fine-tuning (step 1 built 2026-12-19, untested on a Spark)
 
 **Recommendation:** add Unsloth (github.com/unslothai/unsloth) for fine-tuning only, not as another inference engine.
 
@@ -9,18 +9,18 @@
 - The real gap is training: LoRA/QLoRA/full FT, GRPO/DPO, Data Recipes (datasets from PDF/CSV/DOCX), export to
   GGUF/NVFP4/FP8. 128 GB unified memory makes the Spark a good fine-tuning box; Unsloth has a DGX Spark guide.
 
-**Step 1 (cheap):** copy the ComfyUI.swift pattern (~180 lines): one-click pinned install on the Spark (Docker
-`unsloth/unsloth` or `install.sh`), bind 127.0.0.1, SSH tunnel to the Mac, a "Fine-tune" page that opens Studio.
-Let Unsloth's UI do the work.
+**Step 1 (built, Unsloth.swift):** the ComfyUI pattern with Unsloth's own `install.sh`, pinned by commit, with
+`UNSLOTH_STUDIO_HOME` in Spark Control's folder; Studio on 127.0.0.1:8890, an SSH tunnel to the Mac, and the
+Unsloth page that opens it. Studio fills in its first-login password for loopback clients, which a tunnel is.
+Still to check on a Spark: the install on aarch64 + GB10 and that the browser lands logged in.
 
 **Step 2 (if used):** when a run exports a merged/NVFP4 model, offer to add it to the Models table as a vLLM model,
 so training → ▶︎ happens without leaving the app.
 
 **Open questions:**
-- Memory: training takes a large, varying share of the unified pool; the "stop only what's in the way" logic must
-  count a running Studio session, or model starts or the training run will fail with OOM.
-- Unverified: does the Docker image run on the Spark's aarch64 + GB10 (sm_121)? Docs mention a DGX Spark guide and
-  an ARM64 .deb. Test before choosing the install method.
+- Memory: model starts count Studio's memory (they read what's free) but never stop it, so a run isn't lost;
+  starting Studio stops nothing either. A run can still OOM if a model starts mid-run.
+- The installer takes the newest `unsloth` on PyPI (at least the pinned floor), so the version isn't exact.
 - Studio is AGPL-3.0 (Core is Apache-2.0). We only install it on the user's Spark, never bundle it, so that's fine.
 - Unsloth's HF quants (hf.co/unsloth/...) likely already work through HF search, Ollama and vLLM; no integration needed.
 

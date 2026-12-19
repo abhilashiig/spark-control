@@ -101,11 +101,13 @@ final class AppState {
     /// USB drives on the Spark, the folders to back up and the backups on the drives, once read.
     var backup: Backup.Status? { didSet { notifyBackup(from: oldValue) } }
     var comfyBusy = false
+    var unslothBusy = false
     /// Spark readings, oldest first: every 2 s while the Spark page is open, every 15 s otherwise.
     var spark: [SparkMonitor.Sample] = []
     var sparkStorage: (folders: [(String, Int64)], docker: String?)?
     /// The SSH tunnel that brings ComfyUI's port to this Mac, and the Spark address it goes to.
     @ObservationIgnored var comfyTunnel: (process: Process, target: String)?
+    @ObservationIgnored var unslothTunnel: (process: Process, target: String)?
     /// The SSH tunnel to NVIDIA's DGX Dashboard (port 11000 on the Spark).
     @ObservationIgnored var dashboardTunnel: (process: Process, target: String)?
     /// Copies between this Mac and the Spark from the Files page, newest first.
@@ -245,7 +247,7 @@ final class AppState {
         if let (id, p) = phases.first(where: { $0.value.busy }), let r = config.recipes.first(where: { $0.id == id }) {
             return (p == .starting ? "Starting " : "Stopping ") + r.name + "…"
         }
-        let names = runningRecipes.map(\.name) + (tf.comfyRunning ? ["ComfyUI"] : []) + (external.map { ["Unknown model: \($0)"] } ?? [])
+        let names = runningRecipes.map(\.name) + (tf.comfyRunning ? ["ComfyUI"] : []) + (tf.unslothRunning ? ["Unsloth Studio"] : []) + (external.map { ["Unknown model: \($0)"] } ?? [])
         if !names.isEmpty { return names.joined(separator: " + ") + (names.count == 1 ? " is running" : " are running") }
         if let (id, p) = phases.first(where: { $0.value.isFailure }) {
             return (config.recipes.first { $0.id == id }?.name ?? "Model") + ": " + p.label

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum Pane: Hashable {
-    case chat, models, model(UUID), connect, discovered, huggingFace, tensorfold, vllm, comfy, spark, sshKeys, wifi, backup, files, terminal, requests, usage, logs
+    case chat, models, model(UUID), connect, discovered, huggingFace, tensorfold, vllm, comfy, unsloth, spark, sshKeys, wifi, backup, files, terminal, requests, usage, logs
 }
 
 /// `--args -demo YES`: the mode the README's screenshots are taken in. Full screen, a generic hostname, and
@@ -16,7 +16,7 @@ struct MainView: View {
     /// `open -a "Spark Control" --args -startPage terminal` opens on that page (how the README's screenshots are taken).
     @State private var selection: Pane? = {
         let pages: [String: Pane] = ["chat": .chat, "models": .models, "tensorfold": .tensorfold, "vllm": .vllm, "ollama": .discovered, "huggingface": .huggingFace,
-                                     "comfyui": .comfy, "spark": .spark, "sshkeys": .sshKeys, "wifi": .wifi, "backup": .backup, "files": .files, "terminal": .terminal,
+                                     "comfyui": .comfy, "unsloth": .unsloth, "spark": .spark, "sshkeys": .sshKeys, "wifi": .wifi, "backup": .backup, "files": .files, "terminal": .terminal,
                                      "requests": .requests, "usage": .usage, "logs": .logs, "connect": .connect]
         return UserDefaults.standard.string(forKey: "startPage").flatMap { pages[$0.lowercased()] } ?? .models
     }()
@@ -42,6 +42,7 @@ struct MainView: View {
             case .tensorfold: TensorFoldView(selection: $selection)
             case .vllm: VLLMView(selection: $selection)
             case .comfy: ComfyView(selection: $selection)
+            case .unsloth: UnslothView()
             case .spark: SparkView()
             case .sshKeys: SSHKeysView()
             case .wifi: WiFiView()
@@ -124,6 +125,7 @@ private struct Sidebar: View {
                     row("Ollama", "tray", .discovered)
                     row("Hugging Face", "face.smiling", .huggingFace)
                     row("ComfyUI", "photo", .comfy)
+                    row("Unsloth", "graduationcap", .unsloth)
                     group("Monitor")
                     row("Overview", "gauge.with.needle", .spark)
                     row("Requests", "arrow.left.arrow.right", .requests)
@@ -224,7 +226,7 @@ private struct JumpList: View {
     private static let pages: [(String, String, Pane)] = [
         ("Chat", "bubble.left", .chat), ("Models", "cube", .models), ("TensorFold", "square.stack.3d.up", .tensorfold),
         ("vLLM", "triangle", .vllm), ("Ollama", "tray", .discovered), ("Hugging Face", "face.smiling", .huggingFace),
-        ("ComfyUI", "photo", .comfy), ("Overview", "gauge.with.needle", .spark), ("Requests", "arrow.left.arrow.right", .requests),
+        ("ComfyUI", "photo", .comfy), ("Unsloth", "graduationcap", .unsloth), ("Overview", "gauge.with.needle", .spark), ("Requests", "arrow.left.arrow.right", .requests),
         ("Usage", "chart.bar", .usage), ("Logs", "doc.text", .logs), ("Terminal", "apple.terminal", .terminal),
         ("SSH Keys", "key", .sshKeys), ("Wi-Fi", "wifi", .wifi), ("Files", "folder", .files), ("Backup", "externaldrive", .backup), ("API Access", "chevron.left.forwardslash.chevron.right", .connect),
     ]

@@ -36,21 +36,23 @@ enum Unsloth {
 
     /// Runs Unsloth's installer with its home in Spark Control's folder: it fetches its own Python with uv, PyTorch
     /// for the GB10, Unsloth and a prebuilt llama.cpp. No sudo; build tools it would like are optional.
-    /// Run again, it updates in place and keeps Studio's data. Only a run that gets to the end marks it installed.
+    /// Run again, it updates in place and keeps Studio's data; a failed update rolls back and stays installed.
+    /// Only a first install that gets to the end marks it installed.
+    /// The installer claims `dir` as its own only if it's missing or empty, so it's downloaded elsewhere: without
+    /// that claim, a first install that fails partway can't be retried.
     static let installScript = """
     set -euo pipefail
     U="\(dir)"
-    rm -f "$U/installed"
     say() { echo "› $*"; }
     fail() { echo "✗ $*"; exit 1; }
     [ "$(uname -m)" = aarch64 ] || fail "This machine's CPU is $(uname -m); expected the Spark's aarch64."
     command -v curl >/dev/null || fail "curl is missing."
     [ "$(df -Pk "$HOME" | awk 'NR==2{print $4}')" -gt 20971520 ] || fail "Less than 20 GB free in $HOME."
-    mkdir -p "$U"
+    I=$(mktemp); trap 'rm -f "$I"' EXIT
     say "Downloading Unsloth's installer"
-    curl -fsSL --retry 3 -o "$U/install.sh" \(installer)
+    curl -fsSL --retry 3 -o "$I" \(installer)
     say "Installing Unsloth Studio with PyTorch (a few GB, up to half an hour)"
-    UNSLOTH_STUDIO_HOME="$U" UNSLOTH_SKIP_AUTOSTART=1 NO_COLOR=1 sh "$U/install.sh" < /dev/null
+    UNSLOTH_STUDIO_HOME="$U" UNSLOTH_SKIP_AUTOSTART=1 NO_COLOR=1 sh "$I" < /dev/null
     "$U/unsloth_studio/bin/python" -c 'import torch; assert torch.cuda.is_available(), "PyTorch cannot see the GPU"; print("› GPU:", torch.cuda.get_device_name(0), "· PyTorch", torch.__version__)'
     touch "$U/installed"
     say "Installed Unsloth Studio"

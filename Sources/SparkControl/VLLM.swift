@@ -156,7 +156,7 @@ enum VLLM {
               parsers: qwen4Parsers,
               flags: qwen4Flags + bigPrefill + ["--moe-backend", "triton"] + qwen4Yap,
               window: 1_048_576, memoryGB: 70, baseGB: 45.2, kvGBPerMillion: 15.4,
-              note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 70 GB for the full window; Lore and OG start at 262k in 98 GB. Runs on vLLM's Qwen4 preview image (11 GB), which Download pulls and Delete removes; the vLLM install above isn't needed.",
+              note: "Official FP8 with images, FP8 KV cache, MTP ×3 and a 1M-token window. Yap needs 70 GB for the full window; Lore and OG start at 262k in 98 GB.",
               modes: [
                 .init(mode: .lore, spec: qwen4FastSpec, flags: qwen4Flags + bigPrefill, startWindow: 262_144, memoryGB: 98,
                       baseGB: 81.5, kvGBPerMillion: 14.55),

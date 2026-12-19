@@ -217,7 +217,7 @@ struct HuggingFaceView: View {
         // Typing waits for a pause; a newer search cancels this one.
         .task(id: tab == .discover ? search : nil) {
             guard tab == .discover, state.hfSearched != search || state.hfResults == nil || state.hfSearching else { return }
-            if state.hfResults != nil, state.hfSearched?.query != search.query {
+            if !search.query.isEmpty {
                 try? await Task.sleep(for: .milliseconds(300))
                 if Task.isCancelled { return }
             }

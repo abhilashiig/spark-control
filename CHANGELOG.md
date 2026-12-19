@@ -12,6 +12,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ### Changed
 - TensorFold: Spark Control needs TensorFold 1.3.10 or newer again, since no model in its list needs 1.4.2 any more.
 
+### Fixed
+- Logs: you can select and copy across many lines, or all of it with ⌘A, and search it with ⌘F. Before, a selection stopped at the end of one line. Logs no longer jump to the bottom while you're scrolled up reading.
+
 ### Removed
 - Qwen4 35B-A3B FP8 and Qwen4 35B-A3B NVFP4 from the TensorFold list: TensorFold can't read their tokenizer. Both are still available under vLLM.
 

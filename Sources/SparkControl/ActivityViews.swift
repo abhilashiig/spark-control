@@ -1120,35 +1120,75 @@ struct LogsView: View {
     @Environment(AppState.self) private var state
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    ForEach(state.logs) { l in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) {
-                            Text(l.date, format: .dateTime.hour().minute().second())
-                                .foregroundStyle(.tertiary)
-                            Text(l.text)
-                                .foregroundStyle(l.event ? .primary : .secondary)
-                                .fontWeight(l.event ? .medium : .regular)
-                        }
-                        .id(l.id)
-                    }
-                }
-                .font(.callout.monospaced())
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
+        LogText(logs: state.logs)
+            .overlay {
+                if state.logs.isEmpty { ContentUnavailableView("No Logs", systemImage: "text.alignleft") }
             }
-            .onChange(of: state.logs.last?.id) { _, id in
-                if let id { proxy.scrollTo(id, anchor: .bottom) }
+            .pageHeader("Logs") {
+                Button { state.logs.removeAll() } label: { Label("Clear", systemImage: "trash") }.help("Clear Logs")
             }
+    }
+}
+
+/// One read-only NSTextView, so a selection can span lines (a SwiftUI `Text` per line can't) and ⌘A, ⌘C and ⌘F work.
+/// Lines are only appended, trimmed from the head or cleared, so it edits the text in place and keeps the selection.
+private struct LogText: NSViewRepresentable {
+    let logs: [LogLine]
+
+    final class Coordinator { var shown: [(id: UUID, length: Int)] = [] }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        let tv = scroll.documentView as! NSTextView
+        tv.isEditable = false
+        tv.drawsBackground = false
+        tv.usesFindBar = true
+        tv.isIncrementalSearchingEnabled = true
+        tv.textContainerInset = NSSize(width: 12, height: 12)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        let tv = scroll.documentView as! NSTextView, storage = tv.textStorage!, c = context.coordinator
+        var drop = 0
+        while drop < c.shown.count, c.shown[drop].id != logs.first?.id { drop += 1 }
+        guard drop > 0 || logs.count > c.shown.count else { return }
+        let atBottom = scroll.documentVisibleRect.maxY >= tv.bounds.maxY - 30
+        storage.beginEditing()
+        if drop > 0 {
+            storage.deleteCharacters(in: NSRange(location: 0, length: c.shown[..<drop].reduce(0) { $0 + $1.length }))
+            c.shown.removeFirst(drop)
         }
-        .overlay {
-            if state.logs.isEmpty { ContentUnavailableView("No Logs", systemImage: "text.alignleft") }
+        for l in logs.dropFirst(c.shown.count) {
+            let s = Self.line(l)
+            storage.append(s)
+            c.shown.append((l.id, s.length))
         }
-        .pageHeader("Logs") {
-            Button { state.logs.removeAll() } label: { Label("Clear", systemImage: "trash") }.help("Clear Logs")
-        }
+        storage.endEditing()
+        if atBottom { tv.scrollRangeToVisible(NSRange(location: storage.length, length: 0)) }
+    }
+
+    private static let size = NSFont.preferredFont(forTextStyle: .callout).pointSize
+    private static let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    private static let medium = NSFont.monospacedSystemFont(ofSize: size, weight: .medium)
+    /// A tab after the time, and wrapped lines indented to it, so the text column lines up.
+    private static let para: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle(), x = ("00:00:00 PM  " as NSString).size(withAttributes: [.font: font]).width
+        p.tabStops = [NSTextTab(textAlignment: .left, location: x)]
+        p.headIndent = x
+        p.paragraphSpacing = 3
+        return p
+    }()
+
+    private static func line(_ l: LogLine) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: l.date.formatted(.dateTime.hour().minute().second()) + "\t",
+                                          attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: para])
+        s.append(NSAttributedString(string: l.text + "\n", attributes: [
+            .font: l.event ? medium : font, .foregroundColor: l.event ? NSColor.labelColor : .secondaryLabelColor, .paragraphStyle: para,
+        ]))
+        return s
     }
 }
 

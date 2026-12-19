@@ -174,15 +174,71 @@ enum HF {
         }
     }
 
-    /// One page of matches, without sizes (see `size`). nil if Hugging Face can't be read.
+    /// One page of matches. nil if Hugging Face can't be read.
     static func search(_ query: String, sort: Sort) async -> [Result]? {
         guard let (data, resp) = try? await URLSession.shared.data(from: searchURL(query, sort: sort)),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return parseSearch(data)
     }
 
-    /// Every file in the repo, which is what Download fetches.
-    static func size(_ repo: String) async -> Int64? { await TensorFold.downloadSize([TensorFold.Repo(id: repo)]) }
+    struct File: Hashable {
+        var path: String
+        var size: Int64
+    }
+
+    /// Every file of a repo. One request, made only when a repo's Download… opens, so searching stays within
+    /// Hugging Face's rate limit for anonymous clients. nil if it can't be read.
+    static func files(_ repo: String) async -> [File]? {
+        guard let url = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true"),
+              let (data, resp) = try? await URLSession.shared.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        return list.compactMap { f in
+            guard f["type"] as? String == "file", let path = f["path"] as? String else { return nil }
+            return File(path: path, size: (f["size"] as? NSNumber)?.int64Value ?? 0)
+        }
+    }
+
+    /// One quant of a GGUF repo, pulled into Ollama as `hf.co/REPO:TAG`.
+    struct Quant: Identifiable, Hashable {
+        var tag: String
+        var bytes: Int64
+        /// Hugging Face won't serve a quant split into parts to Ollama.
+        var split = false
+        /// Several files share the tag, and Hugging Face would pick one of them.
+        var shared = false
+        var id: String { tag }
+        var pullable: Bool { !split && !shared }
+    }
+
+    private static let quantLabel = try! Regex(#"(?i)(?:^|[-_.])((?:UD-)?(?:I?Q[0-9]+(?:_[A-Z0-9]+)*|TQ[0-9]_[0-9]|MXFP4(?:_MOE)?|BF16|F16|F32))(?=[-_.]|$)"#)
+    private static let splitSuffix = try! Regex(#"-[0-9]{5}-of-[0-9]{5}$"#)
+
+    /// The model quants of a repo's GGUF files, smallest first, named the way Hugging Face's Ollama tags name them
+    /// (its last quant label: Q4_K_M, UD-Q4_K_XL, BF16). Vision projectors, MTP drafts, imatrix and LoRA files are
+    /// left out; Hugging Face adds the projector to the pull itself.
+    static func quants(_ files: [File]) -> [Quant] {
+        var byTag: [String: (quant: Quant, whole: Int)] = [:]
+        for f in files {
+            let name = String(f.path.split(separator: "/").last ?? "")
+            let low = name.lowercased()
+            guard low.hasSuffix(".gguf"), !low.contains("mmproj"), !low.contains("imatrix"), !low.contains("lora"),
+                  !low.hasPrefix("mtp-"), !low.hasPrefix("dflash-") else { continue }
+            var stem = String(name.dropLast(5))
+            let split = stem.firstMatch(of: splitSuffix) != nil
+            if split { stem.replace(splitSuffix, with: "") }
+            guard let tag = stem.matches(of: quantLabel).last?.output[1].substring.map({ $0.uppercased() }) else { continue }
+            var e = byTag[tag] ?? (Quant(tag: tag, bytes: 0), 0)
+            e.quant.bytes += f.size
+            e.quant.split = e.quant.split || split
+            if !split { e.whole += 1 }
+            e.quant.shared = e.whole > 1 || (e.quant.split && e.whole > 0)
+            byTag[tag] = e
+        }
+        return byTag.values.map(\.quant).sorted { $0.bytes < $1.bytes }
+    }
+
+    static func ollamaName(_ repo: String, _ tag: String) -> String { "hf.co/\(repo):\(tag)" }
 
     static func key(_ repo: String) -> String { Jobs.key("hf", repo) }
 

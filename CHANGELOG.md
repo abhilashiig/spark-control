@@ -11,6 +11,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Changed
 - Hugging Face page: models you have and models to find are now two tabs, On the Spark and Discover. Typing in the search box jumps to Discover and shows results as you type, at the top of the page. Discover opens on trending models and sorts by trending, downloads, likes or last update. Each result shows its task, library and last update, and its size as soon as it's known. Downloading shows progress and Cancel in the result itself, and a model you already have shows as On the Spark.
+- Hugging Face Discover: Download… opens a list of a GGUF repo's quants with their sizes, and pulls the one you pick straight into Ollama, vision projector included. Quants too big for the Spark's memory, or split into parts (Ollama can't pull those from Hugging Face), are marked. Once a quant is pulled, Set Up adds it as a model, named after the repo and quant. Other repos still download whole, with their size shown before you start.
+- Hugging Face Discover reads a repo's files only when you open its Download…, so searching no longer runs into Hugging Face's rate limit.
 - Search boxes: Esc clears the search and ⌘F jumps to it.
 - TensorFold: Spark Control needs TensorFold 1.3.10 or newer again, since no model in its list needs 1.4.2 any more.
 

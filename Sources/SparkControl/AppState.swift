@@ -95,8 +95,8 @@ final class AppState {
     var hfSearched: HF.Search?
     var hfSearching = false
     var hfSearchFailed = false
-    /// Repo sizes, kept across searches.
-    var hfSizes: [String: Int64] = [:]
+    /// Each repo's files, read when its Download… opens and kept across searches.
+    var hfFiles: [String: [HF.File]] = [:]
     var ollama: Ollama.Status? { didSet { notifyJobs(from: oldValue?.pulls, to: ollama?.pulls) } }
     var ollamaResults: [Ollama.Result]?
     /// What `ollamaResults` were searched for; empty for the most popular models.
@@ -1207,7 +1207,12 @@ final class AppState {
     }
 
     func addRecipe(fromOllama name: String) -> UUID {
-        let short = name.split(separator: "/").last.map { String($0.split(separator: ":")[0]) } ?? name
+        var short = name.split(separator: "/").last.map { String($0.split(separator: ":")[0]) } ?? name
+        // hf.co/Org/Model-GGUF:Q8_0 → "Model Q8_0", so two quants of one repo don't share a name.
+        if name.hasPrefix("hf.co/"), let tag = name.split(separator: ":").last {
+            if short.lowercased().hasSuffix("-gguf") { short.removeLast(5) }
+            short += " \(tag)"
+        }
         var r = Recipe(name: short, startCommand: "", stopCommand: "", upstreamModel: name, enabled: false)
         r.port = Ollama.defaultPort
         (r.startCommand, r.stopCommand) = Ollama.commands(name, embedding: r.isEmbedding)

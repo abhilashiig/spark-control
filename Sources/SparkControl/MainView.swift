@@ -38,7 +38,7 @@ struct MainView: View {
             case .models: ModelsView(selection: $selection)
             case .connect: ConnectView()
             case .discovered: DiscoveredView(selection: $selection)
-            case .huggingFace: HuggingFaceView()
+            case .huggingFace: HuggingFaceView(selection: $selection)
             case .tensorfold: TensorFoldView(selection: $selection)
             case .vllm: VLLMView(selection: $selection)
             case .comfy: ComfyView(selection: $selection)

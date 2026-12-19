@@ -1364,6 +1364,16 @@ check(HF.searchURL("qwen 27b", sort: .downloads).absoluteString.contains("search
 check(HF.searchURL("").absoluteString.contains("sort=trendingScore"), "hf browse defaults to trending")
 let hfDated = HF.parseSearch(Data(#"[{"id":"a/b","pipeline_tag":"text-generation","lastModified":"2026-12-08T06:25:25.000Z"}]"#.utf8))
 check(hfDated.first?.task == "text-generation" && hfDated.first?.updated == Date(timeIntervalSince1970: 1_796_711_125), "hf search parses task and update time")
+let ggufFiles = [("M-IQ2_XXS.gguf", 8), ("M-Q4_K_M.gguf", 17), ("mmproj-M-F16.gguf", 4), ("M-LoRA.gguf", 1), ("imatrix.gguf", 1),
+                 ("BF16/M-BF16-00001-of-00002.gguf", 30), ("BF16/M-BF16-00002-of-00002.gguf", 30), ("MTP/mtp-M-Q8_0.gguf", 2),
+                 ("a/M-Q8_0.gguf", 29), ("b/M-v2-Q8_0.gguf", 29), ("M.Q6_K.gguf", 22), ("M-UD-Q4_K_XL.gguf", 18), ("README.md", 0)]
+    .map { HF.File(path: $0.0, size: Int64($0.1)) }
+let quants = HF.quants(ggufFiles)
+check(quants.map(\.tag) == ["IQ2_XXS", "Q4_K_M", "UD-Q4_K_XL", "Q6_K", "Q8_0", "BF16"], "gguf quants: model files only, smallest first: \(quants.map(\.tag))")
+check(quants.first { $0.tag == "BF16" }.map { $0.split && $0.bytes == 60 && !$0.pullable } == true, "split quant sums its parts and can't be pulled")
+check(quants.first { $0.tag == "Q8_0" }.map { $0.shared && !$0.pullable } == true && quants.first { $0.tag == "Q4_K_M" }?.pullable == true,
+      "a tag two files share can't be pulled")
+check(HF.quants([HF.File(path: "model-00001-of-00002.safetensors", size: 5)]).isEmpty, "no gguf, no quants")
 let jobHome = FileManager.default.temporaryDirectory.appending(path: "selfcheck-jobs-\(getpid())")
 let jobBin = jobHome.appending(path: ".local/bin")
 try! FileManager.default.createDirectory(at: jobBin, withIntermediateDirectories: true)

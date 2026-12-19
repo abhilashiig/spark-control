@@ -374,11 +374,11 @@ check(fakeInstall("1.2.6") == 0 && upStatus().engine == .managed(version: "1.2.6
 check(!upStatus().jpeg && bash(#"mkdir -p "$HOME/.local/share/spark-control/tensorfold/current/lib" && touch "$_/libturbojpeg.so.0""#,
       env: ["HOME": up.path, "PATH": "/usr/bin:/bin"]).0 == 0 && upStatus().jpeg, "status sees libjpeg-turbo beside the engine")
 check(TensorFold.installScript(TensorFold.minimumVersion).contains("add_jpeg \"$A\"\n"), "install adds libjpeg-turbo before switching")
-check(TensorFold.target(latest: "1.3.10") == "1.3.10" && TensorFold.target(latest: nil) == TensorFold.minimumVersion
+check(TensorFold.target(latest: "1.4.6") == "1.4.6" && TensorFold.target(latest: nil) == TensorFold.minimumVersion
       && TensorFold.target(latest: "1.0.0") == TensorFold.minimumVersion
       && TensorFold.manualSteps("1.3.10").contains("V=1.3.10\nA=tensorfold-1.3.10-linux-aarch64\n"),
       "TensorFold installs GitHub's newest release, the minimum only when that's unknown or older")
-check(!TensorFold.meetsMinimum("tensorfold-native 1.2.6") && TensorFold.meetsMinimum("1.3.10") && TensorFold.meetsMinimum("tensorfold-native 1.3.11 (abc)")
+check(!TensorFold.meetsMinimum("tensorfold-native 1.3.10") && TensorFold.meetsMinimum("1.4.2") && TensorFold.meetsMinimum("tensorfold-native 1.4.6 (abc)")
       && TensorFold.meetsMinimum("dev"),
       "an engine older than the minimum is flagged; one without a version isn't")
 let tq4 = TensorFold.model("qwen4-35b-a3b-tfq-ultra")!
@@ -429,8 +429,11 @@ check(q36mlx.drafts == "MTP" && q27.drafts == "DFlash drafter" && TensorFold.mod
 
 let fnNvfp4 = TensorFold.model("qwen3.8-flash-next-nvfp4")!
 check(fnNvfp4.untested && fnNvfp4.drafts == "MTP" && !fnNvfp4.yarn && fnNvfp4.downloads.map(\.spec) == ["nvidia/Qwen3.8-Flash-Next-NVFP4@fc694b54fb0174e0913e6adf86691ef85a4ead47"]
-      && TensorFold.catalog.filter(\.untested).map(\.id) == ["qwen3.8-flash-next-nvfp4", "qwen4-35b-a3b-tfq-ultra"],
-      "Flash Next NVFP4 and Qwen4 TFQ Ultra are the untested entries; Flash Next NVFP4 with MTP and the pinned revision")
+      && TensorFold.catalog.filter(\.untested).map(\.id) == ["qwen3.8-flash-next-nvfp4", "qwen4-35b-a3b-tfq-ultra", "qwen4-35b-a3b-fp8"],
+      "Flash Next NVFP4 and the Qwen4 entries are the untested ones; Flash Next NVFP4 with MTP and the pinned revision")
+let q4fp8 = TensorFold.model("qwen4-35b-a3b-fp8")!
+check(q4fp8.downloads == [VLLM.model("qwen4-35b-a3b")!.repo] && q4fp8.drafts == "MTP" && TensorFold.startCommand(q4fp8, binary: "tf", port: 9).contains(" --vision "),
+      "TensorFold's Qwen4 FP8 pins the vLLM entry's files, so a Spark that has them downloads nothing")
 
 // A repo Hugging Face renamed: the download links the new name to the old folder and leaves that folder alone.
 let renHome = FileManager.default.temporaryDirectory.appending(path: "tf-renamed-\(getpid())")

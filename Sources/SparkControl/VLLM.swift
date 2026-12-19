@@ -265,11 +265,17 @@ enum VLLM {
     echo "› vLLM \(version) is ready"
     """
 
-    static let removeScript = "docker ps -aq --filter name=^spark-vllm | xargs -r docker rm -f >/dev/null 2>&1; docker rmi \(image) && echo '› Removed the vLLM image'; "
-        + retiredScript
+    static func removeScript(keeping commands: [String]) -> String {
+        "docker ps -aq --filter name=^spark-vllm | xargs -r docker rm -f >/dev/null 2>&1; docker rmi \(image) && echo '› Removed the vLLM image'; "
+            + retiredScript(keeping: commands)
+    }
 
-    /// Removes the images earlier versions pulled, once no container uses them.
-    static let retiredScript = "for i in \(retiredImages.joined(separator: " ")); do docker rmi $i >/dev/null 2>&1 && echo '› Removed an older vLLM image'; done; true"
+    /// Removes the images earlier versions pulled, once no container uses them, keeping any a saved start command
+    /// (a custom model's) still runs.
+    static func retiredScript(keeping commands: [String]) -> String {
+        let gone = retiredImages.filter { i in !commands.contains { $0.contains(i) } }
+        return "for i in \(gone.joined(separator: " ")); do docker rmi $i >/dev/null 2>&1 && echo '› Removed an older vLLM image'; done; true"
+    }
 
     /// Downloads with the Spark's `hf` CLI when installed (using the host's network, DNS and xet cache),
     /// falling back to `hf` inside the vLLM image so the Spark needs nothing else installed, as the Spark's
@@ -404,7 +410,7 @@ enum VLLM {
                                         with: " \(m.repo.id) --revision \(rev)")
         }
         // An older vLLM image: serve this version's.
-        command = command.replacing(try! Regex(" vllm/vllm-openai@sha256:[0-9a-f]{64} "), with: " \(m.runImage) ")
+        for old in retiredImages { command = command.replacingOccurrences(of: " \(old) ", with: " \(m.runImage) ") }
         // The Qwen4 preview image's NVFP4 KV cache needed CAKE kernels it didn't ship on SM12x (GB10), so the model
         // failed to load. FP8 needs more memory, so lift those commands to the entry's. Untested on the nightly.
         if m.parsers == qwen4Parsers, command.contains(" --kv-cache-dtype nvfp4") {

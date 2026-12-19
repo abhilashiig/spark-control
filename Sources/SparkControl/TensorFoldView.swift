@@ -194,7 +194,7 @@ extension AppState {
         // Models still on the older image stop, so it can go; they start on this version next time.
         if res?.code == 0, update {
             await tfStopIfServing(Set(VLLM.catalog.map(\.key)))
-            _ = await tfRun(VLLM.retiredScript, timeout: 300, stream: "vLLM")
+            _ = await tfRun(VLLM.retiredScript(keeping: config.recipes.map(\.startCommand)), timeout: 300, stream: "vLLM")
         }
         await tfRefresh()
     }
@@ -205,7 +205,7 @@ extension AppState {
         tfLog = []
         defer { tfBusy = false }
         await tfStopIfServing(Set(VLLM.catalog.map(\.key)))
-        let res = await tfRun(VLLM.removeScript, timeout: 300, stream: "vLLM")
+        let res = await tfRun(VLLM.removeScript(keeping: config.recipes.map(\.startCommand)), timeout: 300, stream: "vLLM")
         event(res?.code == 0 ? "vLLM removed" : "Removing vLLM failed")
         await tfRefresh()
     }

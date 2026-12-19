@@ -555,8 +555,11 @@ check(VLLM.startCommand(vx, port: 1, name: "x").contains(vx.image! + " thinkingm
 // Saved commands on an older image move to this one; an older image alone reads as an update
 check(VLLM.retiredImages.allSatisfy { old in VLLM.synced(viStart.replacingOccurrences(of: VLLM.image, with: old), model: vi.id) == VLLM.synced(viStart, model: vi.id) }
       && !VLLM.retiredImages.contains(VLLM.image) && VLLM.statusLines.contains("then echo 'VLLM|old'")
-      && VLLM.removeScript.contains(VLLM.retiredImages[0]) && VLLM.retiredScript.contains(VLLM.retiredImages[2]),
-      "saved commands on an older vLLM image move to this one, and Update and Remove clear the older images")
+      && VLLM.removeScript(keeping: []).contains(VLLM.retiredImages[0]) && VLLM.retiredScript(keeping: []).contains(VLLM.retiredImages[2])
+      && !VLLM.retiredScript(keeping: ["docker run " + VLLM.retiredImages[1] + " x"]).contains(VLLM.retiredImages[1])
+      && !VLLM.removeScript(keeping: ["docker run " + VLLM.retiredImages[1] + " x"]).contains(VLLM.retiredImages[1])
+      && VLLM.synced(viStart.replacingOccurrences(of: VLLM.image, with: vx.image!), model: vi.id).contains(vx.image!),
+      "saved commands on an older vLLM image move to this one; Update and Remove clear older images no saved model runs; other images stay")
 // A model with a patched model file: Download fetches and checks it, Start mounts it, Delete removes it
 let vm = VLLM.model("muse-glimmer-1.5-30b")!, vmStart = VLLM.startCommand(vm, port: 1, name: "m")
 check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + VLLM.image)
@@ -659,7 +662,7 @@ check(VLLM.memoryFraction(of: viStart) == 0.38 && VLLM.memoryFraction(of: VLLM.f
 check(viRecipe.hasReasoning && viRecipe.takesImages, "Inkling counts as reasoning (its --reasoning-parser) and takes images")
 viRecipe.reasoning = false
 check(!viRecipe.hasReasoning, "the reasoning toggle still overrides the guess")
-for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 download", VLLM.downloadScript(vq4)), ("qwen4 delete", VLLM.deleteScript(vq4)), ("qwen4 nvfp4 start", vq4nStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript), ("vllm retired", VLLM.retiredScript),
+for (name, s) in [("vllm start", vqStart), ("qwen4 start", vq4Start), ("qwen4 download", VLLM.downloadScript(vq4)), ("qwen4 delete", VLLM.deleteScript(vq4)), ("qwen4 nvfp4 start", vq4nStart), ("inkling download", VLLM.downloadScript(vi)), ("inkling delete", VLLM.deleteScript(vi)), ("status", TensorFold.statusScript()), ("vllm stop", VLLM.stopCommand("q")), ("tf stop", TensorFold.stopCommand(port: 18301)), ("vllm pull", VLLM.pullScript), ("vllm remove", VLLM.removeScript(keeping: [])), ("vllm retired", VLLM.retiredScript(keeping: [])),
                   ("vllm download", VLLM.downloadScript(vg)), ("vllm delete", VLLM.deleteScript(vg))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")

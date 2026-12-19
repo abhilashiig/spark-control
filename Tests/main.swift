@@ -917,11 +917,11 @@ check(Recipe(name: "qwen3-embedding", startCommand: "x", stopCommand: "").isEmbe
       && Recipe(name: "nomic-embed-text", startCommand: "x", stopCommand: "").isEmbedding && !vl.isEmbedding,
       "embedding models are told apart from chat models")
 let oe = Ollama.commands("qwen3-embedding:0.6b", embedding: true), oc = Ollama.commands("qwen3:8b", embedding: false)
-check(oe.start.hasSuffix(#"/api/embed -d '{"model":"qwen3-embedding:0.6b","input":"x","keep_alive":-1}' >/dev/null"#)
-      && oe.stop.hasSuffix(#""keep_alive":0}' >/dev/null"#)
-      && oc.start.hasSuffix(#"/api/generate -d '{"model":"qwen3:8b","keep_alive":-1}' >/dev/null"#)
+check(oe.start.hasSuffix(#"/api/embed -d '{"model":"qwen3-embedding:0.6b","input":"x","keep_alive":-1}') || { echo "$o"; exit 22; }"#)
+      && oe.stop.hasSuffix(#""keep_alive":0}') || { echo "$o"; exit 22; }"#)
+      && oc.start.contains(#"curl -sS --fail-with-body http://localhost:11434/api/generate -d '{"model":"qwen3:8b","keep_alive":-1}')"#)
       && oc.start.hasPrefix("curl -sf http://localhost:11434/api/version >/dev/null || sudo -n systemctl start ollama;"),
-      "Ollama models load and unload through its API: embedding models through /api/embed")
+      "Ollama models load and unload through its API, with Ollama's error in the log: embedding models through /api/embed")
 check(Ollama.commands(#"a"b\c/d"#, embedding: false).stop.contains(#"{"model":"a\"b\\c/d","keep_alive":0}"#),
       "Ollama: model names are JSON-escaped in the request body")
 
@@ -1371,15 +1371,29 @@ let ggufFiles = [("M-IQ2_XXS.gguf", 8), ("M-Q4_K_M.gguf", 17), ("mmproj-M-F16.gg
                  ("a/M-Q8_0.gguf", 29), ("b/M-v2-Q8_0.gguf", 29), ("M.Q6_K.gguf", 22), ("M-UD-Q4_K_XL.gguf", 18), ("README.md", 0)]
     .map { HF.File(path: $0.0, size: Int64($0.1)) }
 let quants = HF.quants(ggufFiles)
-check(quants.map(\.tag) == ["IQ2_XXS", "Q4_K_M", "UD-Q4_K_XL", "Q6_K", "Q8_0", "BF16"], "gguf quants: model files only, smallest first: \(quants.map(\.tag))")
-check(quants.first { $0.tag == "BF16" }.map { $0.split && $0.bytes == 60 && !$0.pullable } == true, "split quant sums its parts and can't be pulled")
-check(quants.first { $0.tag == "Q8_0" }.map { $0.shared && !$0.pullable } == true && quants.first { $0.tag == "Q4_K_M" }?.pullable == true,
-      "a tag two files share can't be pulled")
+check(quants.map(\.tag) == ["IQ2_XXS", "Q4_K_M", "UD-Q4_K_XL", "Q6_K", "M-Q8_0", "M-v2-Q8_0", "BF16"], "gguf quants: model files only, smallest first: \(quants.map(\.tag))")
+check(quants.first { $0.tag == "BF16" }.map { $0.files == ["BF16/M-BF16-00001-of-00002.gguf", "BF16/M-BF16-00002-of-00002.gguf"] && $0.bytes == 60 } == true,
+      "a split quant is one entry: its parts, first first, and their total")
+check(HF.projector(ggufFiles)?.path == "mmproj-M-F16.gguf"
+      && HF.projector([HF.File(path: "mmproj-BF16.gguf", size: 1), HF.File(path: "mmproj-F16.gguf", size: 1), HF.File(path: "mmproj-F32.gguf", size: 2)])?.path == "mmproj-F16.gguf",
+      "the F16 vision projector is picked")
+let lc = LlamaCpp.startCommand(repo: "Org/M-GGUF", model: "BF16/M-BF16-00001-of-00002.gguf", projector: "mmproj-M-F16.gguf", alias: "m-bf16", port: 18301)
+check(lc.contains(#"/models--Org--M-GGUF"; S="$H/snapshots/$(cat "$H/refs/main")"; exec "$HOME/.local/share/spark-control/llama.cpp/llama-server" -m "$S/"'BF16/M-BF16-00001-of-00002.gguf' --mmproj "$S/"'mmproj-M-F16.gguf' --alias 'm-bf16' --host 0.0.0.0 --port 18301"#)
+      && lc.contains(" --jinja") && !LlamaCpp.startCommand(repo: "a/b", model: "x.gguf", projector: nil, alias: "x", port: 1).contains("--mmproj"),
+      "llama.cpp serves the quant from the cache snapshot, with its projector and the GGUF's own chat template")
+let lstop = try! Regex(String(LlamaCpp.stopCommand(port: 18301).split(separator: "'")[1]))
+check(lc.replacingOccurrences(of: "$HOME", with: "/home/u").firstMatch(of: lstop) == nil
+      && "/home/u/.local/share/spark-control/llama.cpp/llama-server -m x --port 18301 -c 1".firstMatch(of: lstop) != nil
+      && "/home/u/.local/share/spark-control/llama.cpp/llama-server -m x --port 183011".firstMatch(of: lstop) == nil
+      && "/home/u/.local/share/spark-control/unsloth/llama.cpp/build/bin/llama-server --port 18301".firstMatch(of: lstop) == nil,
+      "llama.cpp stop matches only its own server on that port, not Unsloth Studio's")
+check(HF.parseStatus("LLAMA|b13171-mix-036ab38\nLLAMA|").llama == "b13171-mix-036ab38" && HF.parseStatus("LLAMA|").llama == nil,
+      "llama.cpp release is read from the status")
 check(HF.quants([HF.File(path: "model-00001-of-00002.safetensors", size: 5)]).isEmpty, "no gguf, no quants")
 let muse = ["IQ2_M", "IQ2_S", "IQ2_XS", "IQ2_XXS", "IQ3_S", "IQ3_XXS", "IQ4_XS", "LoRA", "Q2_K", "Q3_K_M", "Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"]
     .map { HF.File(path: "Muse-Glimmer-1.5-30B-Uncensored-\($0).gguf", size: 1) }
     + ["mmproj-Muse-Glimmer-1.5-30B-Uncensored-BF16.gguf", "imatrix.gguf"].map { HF.File(path: $0, size: 1) }
-check(HF.quants(muse).count == 13 && HF.quants(muse).allSatisfy(\.pullable), "a real GGUF repo lists every quant")
+check(HF.quants(muse).count == 13 && HF.quants(muse).first?.tag == "IQ2_M", "a real GGUF repo lists every quant")
 let jobHome = FileManager.default.temporaryDirectory.appending(path: "selfcheck-jobs-\(getpid())")
 let jobBin = jobHome.appending(path: ".local/bin")
 try! FileManager.default.createDirectory(at: jobBin, withIntermediateDirectories: true)

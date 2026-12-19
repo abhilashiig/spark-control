@@ -86,6 +86,8 @@ enum HF {
         /// Free bytes where the cache lives.
         var free: Int64?
         var downloads: [Job] = []
+        /// Spark Control's llama.cpp release, nil when it isn't installed.
+        var llama: String?
     }
 
     /// A repo is in use when a process names it (`tensorfold serve ORG/NAME`, `vllm serve ORG/NAME@REV`) or its
@@ -105,7 +107,7 @@ enum HF {
       [ -n "$(find "$d" -name '*.incomplete' -mmin -2 2>/dev/null | head -1)" ] && st=download
       echo "REPO|${n%%s--*}|$id|$(du -sbL "$d" 2>/dev/null | cut -f1)|$(find "$d" -name '*.incomplete' -printf '%s\n' 2>/dev/null | awk '{s += $1} END {print s + 0}')|$st|$u"
     done
-    """# + "\n" + Jobs.lines("hf")
+    """# + "\n" + LlamaCpp.statusLine + "\n" + Jobs.lines("hf")
 
     static func parseStatus(_ output: String) -> Status {
         var s = Status()
@@ -113,6 +115,7 @@ enum HF {
             let f = line.split(separator: "|", maxSplits: 6, omittingEmptySubsequences: false).map(String.init)
             if f.first == "HF", f.count >= 3 { (s.version, s.signedIn) = (f[1].isEmpty ? nil : f[1], f[2] == "1") }
             if f.first == "FREE", f.count == 2 { s.free = Int64(f[1]) }
+            if f.first == "LLAMA", f.count == 2, !f[1].isEmpty { s.llama = f[1] }
             if f.first == "REPO", f.count == 7 {
                 s.repos.append(Repo(type: f[1], repo: f[2], bytes: Int64(f[3]) ?? 0, partial: Int64(f[4]) ?? 0,
                                     state: Repo.State(rawValue: f[5]) ?? .idle, user: f[6]))
@@ -199,56 +202,74 @@ enum HF {
         }
     }
 
-    /// One quant of a GGUF repo, pulled into Ollama as `hf.co/REPO:TAG`.
+    /// One quant of a GGUF repo: a single file, or the parts of a split one.
     struct Quant: Identifiable, Hashable {
+        /// Its quant label (Q4_K_M, UD-Q4_K_XL, BF16), or the file name when several files share one.
         var tag: String
+        /// Paths in the repo, first part first.
+        var files: [String]
         var bytes: Int64
-        /// Hugging Face won't serve a quant split into parts to Ollama.
-        var split = false
-        /// Several files share the tag, and Hugging Face would pick one of them.
-        var shared = false
-        var id: String { tag }
-        var pullable: Bool { !split && !shared }
+        var id: String { files[0] }
     }
 
     private static let quantLabel = try! Regex(#"(?i)(?:^|[-_.])((?:UD-)?(?:I?Q[0-9]+(?:_[A-Z0-9]+)*|TQ[0-9]_[0-9]|MXFP4(?:_MOE)?|BF16|F16|F32))(?=[-_.]|$)"#)
     private static let splitSuffix = try! Regex(#"-[0-9]{5}-of-[0-9]{5}$"#)
 
-    /// The model quants of a repo's GGUF files, smallest first, named the way Hugging Face's Ollama tags name them
-    /// (its last quant label: Q4_K_M, UD-Q4_K_XL, BF16). Vision projectors, MTP drafts, imatrix and LoRA files are
-    /// left out; Hugging Face adds the projector to the pull itself.
-    static func quants(_ files: [File]) -> [Quant] {
-        var byTag: [String: (quant: Quant, whole: Int)] = [:]
-        for f in files {
-            let name = String(f.path.split(separator: "/").last ?? "")
-            let low = name.lowercased()
-            guard low.hasSuffix(".gguf"), !low.contains("mmproj"), !low.contains("imatrix"), !low.contains("lora"),
-                  !low.hasPrefix("mtp-"), !low.hasPrefix("dflash-") else { continue }
-            var stem = String(name.dropLast(5))
-            let split = stem.firstMatch(of: splitSuffix) != nil
-            if split { stem.replace(splitSuffix, with: "") }
-            guard let tag = stem.matches(of: quantLabel).last?.output[1].substring.map({ $0.uppercased() }) else { continue }
-            var e = byTag[tag] ?? (Quant(tag: tag, bytes: 0), 0)
-            e.quant.bytes += f.size
-            e.quant.split = e.quant.split || split
-            if !split { e.whole += 1 }
-            e.quant.shared = e.whole > 1 || (e.quant.split && e.whole > 0)
-            byTag[tag] = e
-        }
-        return byTag.values.map(\.quant).sorted { $0.bytes < $1.bytes }
+    private static func isModel(_ path: String) -> Bool {
+        let low = (path.split(separator: "/").last.map(String.init) ?? path).lowercased()
+        return low.hasSuffix(".gguf") && !low.contains("mmproj") && !low.contains("imatrix") && !low.contains("lora")
+            && !low.hasPrefix("mtp-") && !low.hasPrefix("dflash-")
     }
 
-    static func ollamaName(_ repo: String, _ tag: String) -> String { "hf.co/\(repo):\(tag)" }
+    /// The model quants of a repo's GGUF files, smallest first. Vision projectors (see `projector`), MTP drafts,
+    /// imatrix and LoRA files are left out.
+    static func quants(_ files: [File]) -> [Quant] {
+        var groups: [String: Quant] = [:]
+        for f in files.sorted(by: { $0.path < $1.path }) where isModel(f.path) {
+            var stem = String(f.path.dropLast(5))
+            stem.replace(splitSuffix, with: "")
+            let name = String(stem.split(separator: "/").last ?? "")
+            let tag = name.matches(of: quantLabel).last?.output[1].substring.map { $0.uppercased() } ?? name
+            groups[stem, default: Quant(tag: tag, files: [], bytes: 0)].files.append(f.path)
+            groups[stem]?.bytes += f.size
+        }
+        var list = Array(groups.values)
+        let counts = Dictionary(list.map { ($0.tag, 1) }, uniquingKeysWith: +)
+        for i in list.indices where counts[list[i].tag, default: 0] > 1 {
+            list[i].tag = String(list[i].files[0].split(separator: "/").last ?? "").replacing(splitSuffix, with: "")
+                .replacingOccurrences(of: ".gguf", with: "")
+        }
+        return list.sorted { ($0.bytes, $0.tag) < ($1.bytes, $1.tag) }
+    }
+
+    /// The vision projector a GGUF repo ships, F16 first (llama.cpp reads any; F32 is twice the size for nothing).
+    static func projector(_ files: [File]) -> File? {
+        let p = files.filter { $0.path.lowercased().hasSuffix(".gguf") && $0.path.lowercased().contains("mmproj") }
+        func rank(_ f: File) -> Int {
+            let l = f.path.lowercased()
+            return l.contains("bf16") ? 1 : l.contains("f16") ? 0 : l.contains("f32") ? 3 : 2
+        }
+        return p.min { (rank($0), $0.size) < (rank($1), $1.size) }
+    }
+
 
     static func key(_ repo: String) -> String { Jobs.key("hf", repo) }
 
-    /// Downloads every file of a model repo into the cache with `hf`, detached, with the Spark's sign-in for gated repos.
-    static func downloadScript(_ repo: String) -> String {
+    /// Downloads a model repo into the cache with `hf`, detached, with the Spark's sign-in for gated repos: every
+    /// file, or only `files` (a GGUF quant and its projector).
+    static func downloadScript(_ repo: String, files: [String] = []) -> String {
         Jobs.launch(key(repo), """
         HF=$(command -v hf || echo "$HOME/.local/bin/hf")
         [ -x "$HF" ] || { echo "✗ The Hugging Face CLI isn't installed. Install it above, then retry."; exit 1; }
-        "$HF" download \(SSH.quote(repo)) && touch "$D/$K.ok"
+        "$HF" download \(([repo] + files).map(SSH.quote).joined(separator: " ")) && touch "$D/$K.ok"
         """)
+    }
+
+    /// The GGUF files of a repo's main snapshot that are complete, one path per line relative to the snapshot.
+    static func localGGUFScript(_ repo: String) -> String {
+        let c = "models--" + repo.replacingOccurrences(of: "/", with: "--")
+        return "H=\"\(TensorFold.hubDir)/\(c)\"; [ -f \"$H/refs/main\" ] || exit 0; "
+            + "cd \"$H/snapshots/$(cat \"$H/refs/main\")\" 2>/dev/null && find -L . -name '*.gguf' -type f -printf '%P\\n'"
     }
 
     /// `hfrm CACHE-FOLDER` deletes a repo from the cache at $H. hf 2.x keeps blobs in a store shared between repos
@@ -354,7 +375,8 @@ enum Ollama {
         let model = String(decoding: (try? e.encode(name)) ?? Data(), as: UTF8.self)
         func call(_ keep: Int) -> String {
             let body = embedding ? #"{"model":\#(model),"input":"x","keep_alive":\#(keep)}"# : #"{"model":\#(model),"keep_alive":\#(keep)}"#
-            return "curl -sSf \(api)/\(embedding ? "embed" : "generate") -d \(SSH.quote(body)) >/dev/null"
+            // Ollama's error (an unknown architecture or projector) goes to the log, not just "error: 500".
+            return "o=$(curl -sS --fail-with-body \(api)/\(embedding ? "embed" : "generate") -d \(SSH.quote(body))) || { echo \"$o\"; exit 22; }"
         }
         let start = "curl -sf \(api)/version >/dev/null || sudo -n systemctl start ollama; "
             + "for i in $(seq 60); do curl -sf \(api)/version >/dev/null && break; sleep 1; done; " + call(-1)

@@ -7,6 +7,19 @@ extension AppState {
         guard let res = await tfRun(HF.statusScript, timeout: 60), res.code == 0 else { return }
         hf = HF.parseStatus(res.output)
         if hf?.signedIn != true { hfAccount = nil }
+        // A finished download is reported once: read which of its GGUF files are now there.
+        for j in hf?.downloads ?? [] where j.state == .done { await hfLoadLocal(j.id) }
+    }
+
+    func llamaInstall() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        event("Installing llama.cpp on the Spark")
+        let res = await tfRun(LlamaCpp.installScript, timeout: 900, stream: "HF")
+        event(res?.code == 0 ? "llama.cpp installed" : "Installing llama.cpp failed")
+        await hfRefresh()
     }
 
     func hfLoadAccount() async {
@@ -56,6 +69,7 @@ extension AppState {
         let vl = Set(VLLM.catalog.filter { $0.downloads.contains { $0.id == r.repo } }.map(\.id))
         return config.recipes.filter {
             tf.contains($0.tensorfold ?? "") || vl.contains($0.vllm ?? "") || $0.startCommand.contains(r.repo)
+                || $0.startCommand.contains("/\(r.cacheName)\"")
         }
     }
 
@@ -95,16 +109,45 @@ extension AppState {
     /// The whole repo, as `hf download` fetches it; nil until its files are read.
     func hfRepoSize(_ repo: String) -> Int64? { hfFiles[repo].map { $0.reduce(0) { $0 + $1.size } } }
 
-    /// Ollama's pull of a quant, or nil. Names compare without case, as Ollama's do.
-    func ollamaPullJob(_ name: String) -> Job? {
-        ollama?.pulls.first { $0.id.lowercased() == name.lowercased() && $0.state == .running }
+    /// Which GGUF files of a repo are complete on the Spark.
+    func hfLoadLocal(_ repo: String) async {
+        guard let res = await tfRun(HF.localGGUFScript(repo), timeout: 30), res.code == 0 else { return }
+        hfLocal[repo] = Set(res.output.split(separator: "\n").map(String.init))
     }
 
-    func ollamaHas(_ name: String) -> Bool { discovered?.contains { $0.lowercased() == name.lowercased() } == true }
+    /// The llama.cpp model set up from this file of a repo.
+    func recipeID(forGGUF repo: String, file: String) -> UUID? {
+        let c = "models--" + repo.replacingOccurrences(of: "/", with: "--")
+        return config.recipes.first { $0.startCommand.contains("/\(c)\"") && $0.startCommand.contains(SSH.quote(file)) }?.id
+    }
 
-    func hfDownload(_ repo: String) async {
-        event("Downloading \(repo) from Hugging Face")
-        let res = await tfRun(HF.downloadScript(repo), timeout: 30)
+    /// A llama.cpp model for one quant, on a port of its own so it can run beside others.
+    func addRecipe(fromGGUF repo: String, quant: HF.Quant, projector: HF.File?) -> UUID {
+        var name = String(repo.split(separator: "/").last ?? "")
+        if name.lowercased().hasSuffix("-gguf") { name.removeLast(5) }
+        var r = Recipe(name: name + " " + quant.tag, startCommand: "", stopCommand: "")
+        // The same quant may already run under Ollama with this name.
+        if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " llama.cpp" }
+        r.freezeAPI()
+        r.upstreamModel = r.apiID
+        let port = freePort(from: config.device?.backendPort ?? 18300)
+        r.port = port
+        r.startCommand = LlamaCpp.startCommand(repo: repo, model: quant.files[0], projector: projector?.path, alias: r.apiID, port: port)
+        r.stopCommand = LlamaCpp.stopCommand(port: port)
+        // An estimate; marked measured so the first start replaces it with what it really takes.
+        r.memoryGB = LlamaCpp.memoryGB(bytes: quant.bytes + (projector?.size ?? 0))
+        r.memoryMeasured = true
+        r.context = LlamaCpp.defaultContext
+        if projector != nil { r.images = true }
+        config.recipes.append(r)
+        return r.id
+    }
+
+    /// Every file of the repo, or only `files` (`expected` bytes, for its progress).
+    func hfDownload(_ repo: String, files: [String] = [], expected: Int64? = nil) async {
+        hfExpected[repo] = expected
+        event("Downloading \(files.first.map { "\($0) from \(repo)" } ?? repo) from Hugging Face")
+        let res = await tfRun(HF.downloadScript(repo, files: files), timeout: 30)
         if res?.code != 0 { event("Couldn't start downloading \(repo): \(res?.output ?? "Spark unreachable")") }
         await hfRefresh()
     }
@@ -237,14 +280,10 @@ struct HuggingFaceView: View {
         .task {
             await state.hfRefresh()
             if state.hf?.signedIn == true { await state.hfLoadAccount() }
-            // Discover pulls GGUF quants into Ollama, so it needs Ollama's version, pulls and models too.
-            if state.route != nil, state.ollama == nil { await state.ollamaRefresh() }
-            if state.route != nil, state.discovered == nil { await state.discover() }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(5))
                 if state.hf?.repos.contains(where: { $0.state == .downloading }) == true
                     || state.hf?.downloads.contains(where: { $0.state == .running }) == true { await state.hfRefresh() }
-                if state.ollama?.pulls.contains(where: { $0.state == .running }) == true { await state.ollamaRefresh() }
             }
         }
         .sheet(isPresented: $signingIn) { HFSignInSheet() }
@@ -294,6 +333,21 @@ struct HuggingFaceView: View {
                     }
                 }
                 .padding(.vertical, 2)
+                HStack(spacing: 12) {
+                    IconTile(symbol: "cpu", tint: .purple, size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(state.hf?.llama.map { "llama.cpp \($0)" } ?? (state.hf == nil ? "llama.cpp" : "llama.cpp isn't installed"))
+                            .font(.headline)
+                        Text("Runs the GGUF models you set up here.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if state.hf != nil, state.hf?.llama != LlamaCpp.release, !state.tfBusy {
+                        Button(state.hf?.llama == nil ? "Install" : "Update") { Task { await state.llamaInstall() } }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(state.route == nil)
+                    }
+                }
+                .padding(.vertical, 2)
             } header: {
                 Text("Tools")
             }
@@ -310,7 +364,7 @@ struct HuggingFaceView: View {
             let downloading = repos.filter { $0.state == .downloading && !running.contains($0.repo) }
             if !downloading.isEmpty {
                 Section("Downloading") {
-                    ForEach(downloading) { RepoRow(repo: $0, deleting: $deleting) }
+                    ForEach(downloading) { RepoRow(repo: $0, deleting: $deleting, selection: $selection) }
                 }
             }
             Section {
@@ -323,7 +377,7 @@ struct HuggingFaceView: View {
                         Button("Discover Models") { tab = .discover }
                     }
                 }
-                ForEach(repos.filter { $0.state != .downloading }) { RepoRow(repo: $0, deleting: $deleting) }
+                ForEach(repos.filter { $0.state != .downloading }) { RepoRow(repo: $0, deleting: $deleting, selection: $selection) }
             } header: {
                 Text("Downloaded")
             }
@@ -337,7 +391,7 @@ struct HuggingFaceView: View {
             let local = q.isEmpty ? [] : (state.hf?.repos ?? []).filter { $0.repo.localizedCaseInsensitiveContains(q) }
             if !local.isEmpty {
                 Section("On the Spark") {
-                    ForEach(local) { RepoRow(repo: $0, deleting: $deleting) }
+                    ForEach(local) { RepoRow(repo: $0, deleting: $deleting, selection: $selection) }
                 }
             }
             Section {
@@ -378,7 +432,7 @@ struct HuggingFaceView: View {
 
     private func jobRow(_ j: Job) -> some View {
         let got = state.hf?.repos.first { $0.repo == j.id }?.bytes ?? 0
-        let size = state.hfRepoSize(j.id)
+        let size = state.hfExpected[j.id] ?? state.hfRepoSize(j.id)
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(j.id).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
@@ -405,10 +459,6 @@ struct HuggingFaceView: View {
     private func resultRow(_ r: HF.Result) -> some View {
         let have = state.hf?.repos.first { $0.type == "model" && $0.repo == r.id }
         let job = state.hf?.downloads.first { $0.id == r.id && $0.state == .running }
-        let prefix = HF.ollamaName(r.id, "").lowercased()
-        let pull = state.ollama?.pulls.first { $0.id.lowercased().hasPrefix(prefix) && $0.state == .running }
-        let pulled = (state.discovered ?? []).filter { $0.lowercased().hasPrefix(prefix) }
-            .map { String($0.split(separator: ":").last ?? "") }
         let owner = r.id.split(separator: "/").dropLast().joined(separator: "/")
         let name = r.id.split(separator: "/").last.map(String.init) ?? r.id
         var facts: [String] = [r.task.map { $0.replacingOccurrences(of: "-", with: " ").capitalized }, r.library,
@@ -424,34 +474,24 @@ struct HuggingFaceView: View {
                     Text(state.hf?.signedIn == true ? "Gated: accept its terms on huggingface.co first" : "Gated: sign in first")
                         .font(.caption).foregroundStyle(.orange)
                 }
-                if !pulled.isEmpty {
-                    Label("In Ollama: " + pulled.joined(separator: ", "), systemImage: "checkmark.circle.fill")
-                        .font(.caption).foregroundStyle(.green)
-                }
                 if job != nil {
-                    let got = have?.bytes ?? 0, size = state.hfRepoSize(r.id)
+                    let got = have?.bytes ?? 0, size = state.hfExpected[r.id] ?? state.hfRepoSize(r.id)
                     if let size, size > 0 { ProgressView(value: min(Double(got) / Double(size), 1)).padding(.top, 2) }
                     Text(size.map { "\(got.formatted(.byteCount(style: .file))) of \($0.formatted(.byteCount(style: .file)))" }
                          ?? "\(got.formatted(.byteCount(style: .file))) so far")
                         .font(.caption).foregroundStyle(.secondary)
-                } else if let pull {
-                    if let f = pull.percent { ProgressView(value: f).padding(.top, 2) }
-                    Text("Pulling \(pull.id.split(separator: ":").last ?? "") into Ollama" + (pull.last.isEmpty ? "…" : " · \(pull.last)"))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
             if job != nil {
                 Button("Cancel") { Task { await state.hfCancel(r.id) } }
-            } else if let pull {
-                Button("Cancel") { Task { await state.ollamaCancel(pull.id) } }
             } else {
                 if let have, have.partial == 0, have.state != .downloading {
                     Label("On the Spark", systemImage: "checkmark.circle.fill").font(.callout).foregroundStyle(.green)
                 }
                 Button("Download…") { getting = r.id }
                     .popover(isPresented: Binding { getting == r.id } set: { if !$0 { getting = nil } }, arrowEdge: .bottom) {
-                        GetModelPopover(result: r, selection: $selection) { getting = nil }
+                        GetModelPopover(repo: r.id, gated: r.gated, selection: $selection) { getting = nil }
                     }
             }
             Link(destination: URL(string: "https://huggingface.co")!.appending(path: r.id)) {
@@ -476,88 +516,91 @@ struct HuggingFaceView: View {
     }
 }
 
-/// A GGUF repo's quants, each pulled into Ollama on its own; any other repo downloads whole into the Hugging Face cache.
+/// A GGUF repo's quants, each downloaded on its own and set up as a llama.cpp model; any other repo downloads whole.
 private struct GetModelPopover: View {
     @Environment(AppState.self) private var state
-    let result: HF.Result
+    let repo: String
+    let gated: Bool
     @Binding var selection: Pane?
     let close: () -> Void
     @State private var failed = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let files = state.hfFiles[result.id] {
+            if let files = state.hfFiles[repo] {
                 let quants = HF.quants(files)
-                if quants.isEmpty { wholeRepo(files) } else { quantList(quants) }
+                if quants.isEmpty { wholeRepo(files) } else { quantList(quants, projector: HF.projector(files)) }
             } else if failed {
                 Text("Couldn't read this repo's files from Hugging Face.").foregroundStyle(.secondary)
-                Button("Try Again") { Task { failed = await !state.hfLoadFiles(result.id) } }
+                Button("Try Again") { Task { failed = await !state.hfLoadFiles(repo) } }
             } else {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 60)
             }
         }
         .padding(16)
-        .frame(width: 380)
-        .task { if state.hfFiles[result.id] == nil { failed = await !state.hfLoadFiles(result.id) } }
+        .frame(width: 400)
+        .task {
+            if state.hfFiles[repo] == nil { failed = await !state.hfLoadFiles(repo) }
+            if state.hf?.repos.contains(where: { $0.repo == repo }) == true { await state.hfLoadLocal(repo) }
+        }
     }
 
-    private func quantList(_ quants: [HF.Quant]) -> some View {
+    private func quantList(_ quants: [HF.Quant], projector: HF.File?) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Pull with Ollama").font(.headline)
-                Text("Ollama downloads it to the Spark. Progress shows on the Ollama page.")
+                Text("Choose a Quant").font(.headline)
+                Text("Downloads only that quant\(projector == nil ? "" : " and its vision projector"). Runs with llama.cpp.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(quants) { q in
-                        quantRow(q)
+                        quantRow(q, projector: projector)
                         if q.id != quants.last?.id { Divider() }
                     }
                 }
             }
             // A popover gives a ScrollView only its minimum height, so it's sized to its rows, up to ten.
             .frame(height: min(CGFloat(quants.count), 10) * 37)
-            if state.ollama?.version == nil {
-                Text("Install Ollama on the Ollama page first.").font(.caption).foregroundStyle(.orange)
-            } else if result.gated {
-                Text("Ollama pulls gated repos only with the Spark's Ollama key added to your Hugging Face account.")
-                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            if state.hf?.llama == nil {
+                Text("Install llama.cpp under Tools to run these.").font(.caption).foregroundStyle(.orange)
             }
         }
     }
 
-    private func quantRow(_ q: HF.Quant) -> some View {
-        let name = HF.ollamaName(result.id, q.tag)
-        let fits = Ollama.fits(q.bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve)
+    private func quantRow(_ q: HF.Quant, projector: HF.File?) -> some View {
+        let files = q.files + (projector.map { [$0.path] } ?? [])
+        let bytes = q.bytes + (projector?.size ?? 0)
+        let fits = Ollama.fits(bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve)
+        let have = state.hfLocal[repo].map { local in files.allSatisfy(local.contains) } == true
+        let busy = state.hf?.downloads.contains { $0.id == repo && $0.state == .running } == true
         return HStack(spacing: 10) {
-            Text(q.tag).font(.callout.monospaced()).lineLimit(1)
+            Text(q.tag).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
+                .help(q.files.count > 1 ? "\(q.files.count) parts" : q.files[0])
             Spacer()
-            Text(q.bytes.formatted(.byteCount(style: .file)))
+            Text(bytes.formatted(.byteCount(style: .file)))
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(fits ? Color.secondary : Color.red)
             Group {
-                if state.ollamaHas(name) {
-                    if let id = state.recipeID(forOllama: name) {
-                        Button("Open") { selection = .model(id); close() }
-                    } else {
-                        Button("Set Up…") { selection = .model(state.addRecipe(fromOllama: name)); close() }
+                if let id = state.recipeID(forGGUF: repo, file: q.files[0]) {
+                    Button("Open") { selection = .model(id); close() }
+                } else if have {
+                    Button("Set Up…") {
+                        selection = .model(state.addRecipe(fromGGUF: repo, quant: q, projector: projector))
+                        close()
                     }
-                } else if let job = state.ollamaPullJob(name) {
-                    if let f = job.percent { ProgressView(value: f).frame(width: 60) } else { ProgressView().controlSize(.small) }
-                } else if !q.pullable {
-                    Text(q.split ? "Split" : "Ambiguous").font(.caption).foregroundStyle(.secondary)
-                        .help(q.split ? "Hugging Face can't serve a quant split into parts to Ollama"
-                                      : "Several files in the repo use this name")
+                } else if busy {
+                    ProgressView().controlSize(.small)
                 } else if !fits {
                     Text("Too big").font(.caption).foregroundStyle(.red).help("More than the Spark's memory")
                 } else {
-                    Button("Pull") {
-                        Task { await state.ollamaPull(name) }
+                    Button("Download") {
+                        Task { await state.hfDownload(repo, files: files, expected: bytes) }
                         close()
-                        selection = .discovered
                     }
-                        .disabled(state.ollama?.version == nil || state.route == nil)
+                    .disabled(bytes > (state.hf?.free ?? .max) || state.hf?.version == nil || state.route == nil)
+                    .help(bytes > (state.hf?.free ?? .max) ? "More than the Spark has free"
+                          : state.hf?.version == nil ? "Install the Hugging Face CLI first" : "")
                 }
             }
             .frame(width: 80, alignment: .trailing)
@@ -567,7 +610,7 @@ private struct GetModelPopover: View {
 
     private func wholeRepo(_ files: [HF.File]) -> some View {
         let size = files.reduce(0) { $0 + $1.size }
-        let have = state.hf?.repos.first { $0.type == "model" && $0.repo == result.id }
+        let have = state.hf?.repos.first { $0.type == "model" && $0.repo == repo }
         let tooBig = size > (state.hf?.free ?? .max) - (have?.bytes ?? 0)
         return VStack(alignment: .leading, spacing: 10) {
             Text("Download to the Spark").font(.headline)
@@ -577,12 +620,13 @@ private struct GetModelPopover: View {
                 Text(size.formatted(.byteCount(style: .file))).monospacedDigit().foregroundStyle(tooBig ? Color.red : Color.secondary)
             }
             if tooBig { Text("More than the Spark has free.").font(.caption).foregroundStyle(.red) }
+            if gated, state.hf?.signedIn != true { Text("Gated: sign in first.").font(.caption).foregroundStyle(.orange) }
             HStack {
                 Spacer()
                 if let have, have.partial == 0, have.state != .downloading {
                     Label("On the Spark", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                 } else {
-                    Button(have != nil ? "Resume" : "Download") { Task { await state.hfDownload(result.id) }; close() }
+                    Button(have != nil ? "Resume" : "Download") { Task { await state.hfDownload(repo) }; close() }
                         .buttonStyle(.borderedProminent)
                         .disabled(tooBig || state.hf?.version == nil || state.route == nil)
                 }
@@ -595,6 +639,8 @@ private struct RepoRow: View {
     @Environment(AppState.self) private var state
     let repo: HF.Repo
     @Binding var deleting: HF.Repo?
+    @Binding var selection: Pane?
+    @State private var settingUp = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -608,6 +654,12 @@ private struct RepoRow: View {
             if repo.state == .downloading {
                 ProgressView().controlSize(.small)
             } else {
+                if repo.type == "model", repo.repo.lowercased().contains("gguf") {
+                    Button("Set Up…") { settingUp = true }
+                        .popover(isPresented: $settingUp, arrowEdge: .bottom) {
+                            GetModelPopover(repo: repo.repo, gated: false, selection: $selection) { settingUp = false }
+                        }
+                }
                 if repo.partial > 0 {
                     Button("Clean Up") { Task { await state.hfClean(repo) } }
                         .disabled(repo.state != .idle || state.route == nil)

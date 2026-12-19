@@ -517,6 +517,7 @@ extension AppState {
         if r.tensorfold != nil { return "TensorFold" }
         if r.vllm != nil { return "vLLM" }
         let c = r.startCommand.lowercased()
+        if c.contains("llama-server") { return "llama.cpp" }
         if c.contains("ollama") || discovered?.contains(where: { $0 == r.upstreamModel }) == true { return "Ollama" }
         if c.contains("vllm") || c.contains("flash serve") { return "vLLM" }
         if c.contains("tensorfold") { return "TensorFold" }

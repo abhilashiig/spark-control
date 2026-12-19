@@ -5,6 +5,15 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- llama.cpp for GGUF models, installed from the Hugging Face page's Tools. It runs a GGUF with the chat template inside the file and its vision projector, so models Ollama can't load yet (Muse Glimmer 1.5's GGUFs, for one) run. Each model gets its own port, so several can run side by side.
+
+### Changed
+- Hugging Face Discover: a GGUF repo's Download… lists its quants and downloads only the one you pick, with its vision projector, into the Hugging Face cache. Quants split into parts work too. Set Up… then adds it as a llama.cpp model with a memory estimate, which its first start replaces with a measurement. Downloaded GGUF repos offer Set Up… under On the Spark as well. The Hugging Face page no longer pulls into Ollama.
+
+### Fixed
+- A model Ollama fails to load now shows Ollama's reason in Logs, not just "error: 500". Applies to Ollama models set up from now on.
+
 ## [1.19.0] - 2026-12-19
 
 ### Added

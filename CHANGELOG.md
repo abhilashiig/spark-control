@@ -5,6 +5,10 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Fixed
+- Mistral 5 Nano (NemoChonk) models take images in Chat without turning on Image input by hand.
+- The "doesn't take images" alert asks for a restart only when one is needed.
+
 ## [1.20.0] - 2026-12-19
 
 ### Added

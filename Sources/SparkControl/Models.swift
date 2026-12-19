@@ -170,7 +170,7 @@ struct Recipe: Codable, Identifiable, Hashable {
     /// else families that ship a vision encoder.
     var takesImages: Bool {
         tensorfold != nil ? startCommand.contains(" --vision")
-            : images ?? ids.contains(#/qwen3\.[6-9]|qwen4|gemma-?\s?4|[-\s]vl\b|vision|inkling/#)
+            : images ?? ids.contains(#/qwen3\.[6-9]|qwen4|gemma-?\s?4|[-\s]vl\b|vision|inkling|nemochonk/#)
     }
 
     /// Serves /v1/embeddings, not chat: kept out of chat model lists, offered for codebase indexing.

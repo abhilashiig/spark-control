@@ -854,6 +854,7 @@ var vl = Recipe(name: "Qwen3.8 27B", startCommand: "x", stopCommand: "", priceIn
 let textOnly = Recipe(name: "Nemotron Lightning", startCommand: "x", stopCommand: "")
 check(Recipe(name: "Arete 27B", startCommand: "tensorfold serve", stopCommand: "", tensorfold: "arete-27b").hasReasoning, "a model with known effort levels reasons")
 check(vl.hasReasoning && vl.takesImages && textOnly.hasReasoning && !textOnly.takesImages, "capabilities guessed from the name")
+check(Recipe(name: "Mistral Nemochonk Nano", startCommand: "x", stopCommand: "").takesImages, "Mistral 5 Nano (NemoChonk) takes images")
 check(!Recipe(name: "Qwen3.6", startCommand: "tensorfold serve", stopCommand: "", tensorfold: "q").takesImages
       && Recipe(name: "Gemma", startCommand: "tensorfold serve --vision", stopCommand: "", tensorfold: "g").takesImages,
       "TensorFold models take images only with --vision")

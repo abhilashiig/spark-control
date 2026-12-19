@@ -24,6 +24,8 @@ enum VLLM {
         var adapter: TensorFold.Repo?
         /// Its own vLLM image, for a model no vLLM release serves yet: Download pulls it, Delete removes it.
         var image: String?
+        /// A model file from an unmerged vLLM PR, mounted over the image's copy. Download fetches it and checks its sha256.
+        var patch: Patch?
         /// Drafted tokens per step that measured fastest on a Spark, or 2 where nobody has published a sweep.
         var suggested = 2
         /// The --speculative-config entries besides the drafter and the token count.
@@ -66,6 +68,13 @@ enum VLLM {
             m.memoryGB = v.memoryGB; m.baseGB = v.baseGB; m.kvGBPerMillion = v.kvGBPerMillion
             return m
         }
+    }
+
+    struct Patch: Hashable {
+        var url: String
+        var sha256: String
+        /// Where the image keeps the file it replaces.
+        var path: String
     }
 
     /// How a model with modes runs: Yap for the fastest replies, Lore for reading long prompts fastest, OG for the
@@ -216,6 +225,21 @@ enum VLLM {
               // 512k at 0.38: 46.22 GiB granted, 21.69 GiB left for the KV cache, 22.41 GiB needed (2026-11-21).
               window: 1_048_576, startWindow: 262_144, baseGB: 26.3, kvGBPerMillion: 48.1,
               note: "Thinking Machines' looped MoE with images, NVFP4 + MXFP8, 1M-token window; starts at 262k. Runs on vLLM's preview image (11 GB more), which Download pulls and Delete removes; the vLLM install above isn't needed."),
+        // No vLLM release serves 1.5 yet: tonyd2wild's DGX Spark recipe, a vLLM nightly plus muse_glimmer.py from
+        // the open draft PR #75696 at 9a768a06. Their GB10 run: 24.7 GiB weights + runtime, 8.3 GiB peak activations,
+        // FP8 KV 64.3 GiB = 9.62M tokens (2026-12). Not measured here yet.
+        Model(id: "muse-glimmer-1.5-30b", name: "Muse Glimmer 1.5 30B",
+              repo: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4", revision: "10be8b0abc62ea899ac715f7d9ad29517b203604"),
+              drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
+              image: "vllm/vllm-openai@sha256:2abda28d50bf84be954eb207cbe0f0bae70579b7c457761cdf0b4131b86e0c1e",
+              patch: .init(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
+                           sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
+                           path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py"),
+              suggested: 15, spec: #""method":"dflash""#, fixedDrafts: true,
+              parsers: ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"],
+              flags: ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"],
+              window: 1_048_576, memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6,
+              note: "Meta's dense 30B with images, NVFP4, FP8 KV cache, DFlash-2 drafts and a 1M-token window. Runs on a vLLM nightly image with the model file from a draft vLLM PR; Download fetches both. Reasoning can't be switched off, and response_format isn't enforced."),
     ]
 
     static func model(_ id: String?) -> Model? { catalog.first { $0.id == id } }
@@ -267,6 +291,9 @@ enum VLLM {
             return "grep -qxF \(SSH.quote(r.cacheName)) \"$D/\(m.key).keep\" 2>/dev/null || hfprune \(SSH.quote(r.cacheName)) "
                 + pins.map(SSH.quote).joined(separator: " ") + "\n"
         }.joined()
+        let fetch = m.patch.map { p in
+            "curl -fsSL \(SSH.quote(p.url)) -o \"$D/\(m.key).py\" && echo '\(p.sha256)  '\"$D/\(m.key).py\" | sha256sum -c --quiet - && "
+        } ?? ""
         let job = HF.pruneFunction + pull + """
         if [ -x "$HF" ]; then
           export HF_HUB_CACHE="$H"
@@ -274,7 +301,7 @@ enum VLLM {
         else
           T="${HF_TOKEN_PATH:-${HF_HOME:-$HOME/.cache/huggingface}/token}"; A=(); [ -f "$T" ] && A=(-v "$T:/tmp/hf-token:ro" -e HF_TOKEN_PATH=/tmp/hf-token)
           docker run --rm --user "$(id -u):$(id -g)" --entrypoint bash -v "$H:/hub" -e HF_HUB_CACHE=/hub -e HOME=/tmp -e HF_TOKEN "${A[@]}" \(m.runImage) -c \(SSH.quote(containerPulls))
-        fi && {
+        fi && \(fetch){
         \(prunes)touch "$D/\(m.key).ok"; }
         """
         return """
@@ -296,7 +323,7 @@ enum VLLM {
                 return "grep -qxF \(n) \"$D/\(m.key).keep\" 2>/dev/null && echo \"› Kept \"\(n)\" (it was there before)\" || hfrm \(n)\n"
             }.joined()
             + (m.image.map { "docker rmi \($0) >/dev/null 2>&1 && echo '› Removed its vLLM image'\n" } ?? "")
-            + "rm -f \"$D/\(m.key)\".ok \"$D/\(m.key)\".log \"$D/\(m.key)\".pid \"$D/\(m.key)\".keep\n"
+            + "rm -f \"$D/\(m.key)\".py \"$D/\(m.key)\".ok \"$D/\(m.key)\".log \"$D/\(m.key)\".pid \"$D/\(m.key)\".keep\n"
     }
 
     // MARK: Serving
@@ -309,7 +336,7 @@ enum VLLM {
                     "--gpus all --ipc=host -p \(port):8000",
                     "-v \"\(TensorFold.hubDir):/root/.cache/huggingface/hub\"",
                     "-v \"$HOME/.cache/spark-control-vllm:/root/.cache\"",
-                    "-e HF_HUB_OFFLINE=1", m.runImage,
+                    "-e HF_HUB_OFFLINE=1"] + (m.patch.map { ["-v \"\(TensorFold.dataDir)/\(m.key).py:\($0.path):ro\""] } ?? []) + [m.runImage,
                     m.repo.id] + (m.repo.revision.map { ["--revision", $0] } ?? [])
         args += ["--served-model-name", name,
                  "--max-num-seqs \(m.maxSeqs)", "--enable-prefix-caching --enable-prompt-tokens-details --enable-per-request-metrics"]

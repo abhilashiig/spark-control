@@ -548,6 +548,12 @@ check(viStart.contains(vi.image! + " thinkingmachines/Inkling-2-Mini") && !viSta
       && VLLM.downloadScript(vi).contains("docker pull " + vi.image!) && VLLM.deleteScript(vi).contains("docker rmi " + vi.image!)
       && VLLM.statusLines.contains("IMG='" + vi.image! + "' m 'vllm-inkling-2-mini'") && !VLLM.downloadScript(vg).contains("docker pull"),
       "Inkling runs, downloads and deletes with its own image; other models use the shared one")
+// A model with a patched model file: Download fetches and checks it, Start mounts it, Delete removes it
+let vm = VLLM.model("muse-glimmer-1.5-30b")!, vmStart = VLLM.startCommand(vm, port: 1, name: "m")
+check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + vm.image!)
+      && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
+      && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
+      "Muse Glimmer mounts its patched model file; other models don't")
 let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
 check(vq4Start.contains(vq4.image! + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")

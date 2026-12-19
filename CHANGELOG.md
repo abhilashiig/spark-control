@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- vLLM: Muse Glimmer 1.5 30B (NVFP4, images, DFlash-2 drafts, 1M-token window), on a vLLM nightly with the model file from a draft vLLM PR. Download fetches both.
+
 ## [1.18.1] - 2026-12-18
 
 ### Added

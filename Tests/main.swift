@@ -311,6 +311,8 @@ func bash(_ script: String, env: [String: String] = [:], syntaxOnly: Bool = fals
     let out = Pipe()
     p.standardOutput = out
     p.standardError = out
+    // Not the caller's stdin: bash given a socket there reads ~/.bashrc, whose output would land in the result.
+    p.standardInput = FileHandle.nullDevice
     try! p.run()
     p.waitUntilExit()
     return (p.terminationStatus, String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))

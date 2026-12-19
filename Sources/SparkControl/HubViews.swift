@@ -492,7 +492,11 @@ private struct GetModelPopover: View {
 
     private func quantList(_ quants: [HF.Quant]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Pull with Ollama").font(.headline)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Pull with Ollama").font(.headline)
+                Text("Ollama downloads it to the Spark. Progress shows on the Ollama page.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(quants) { q in
@@ -537,7 +541,11 @@ private struct GetModelPopover: View {
                 } else if !fits {
                     Text("Too big").font(.caption).foregroundStyle(.red).help("More than the Spark's memory")
                 } else {
-                    Button("Pull") { Task { await state.ollamaPull(name) } }
+                    Button("Pull") {
+                        Task { await state.ollamaPull(name) }
+                        close()
+                        selection = .discovered
+                    }
                         .disabled(state.ollama?.version == nil || state.route == nil)
                 }
             }

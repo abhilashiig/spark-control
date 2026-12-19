@@ -5,14 +5,16 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
-### Fixed
-- A model whose only files on the Spark are a drafter it shares with another model (Arete 27B, Qwen3.8 27B) shows Download, not Failed or a partial download.
+## [1.18.2] - 2026-12-19
 
 ### Added
 - vLLM: Muse Glimmer 1.5 30B (NVFP4, images, DFlash-2 drafts, 1M-token window), with the model file from a draft vLLM PR, which Download fetches.
 
 ### Changed
-- vLLM moves to 0.36.0rc1 (a nightly), one image for every model: Qwen4 and Inkling 2 Mini no longer download their own. On a Spark with the older image, the vLLM page shows Update, which pulls the new one, stops running vLLM models and removes the older images.
+- vLLM moves to 0.36.0rc1 (a nightly), one image for every model: Qwen4 and Inkling 2 Mini no longer download their own. On a Spark with an older image, the vLLM page shows Update, which pulls the new one, stops running vLLM models and removes the older images Spark Control pulled, keeping any a saved model still uses. Qwen4 35B-A3B measured faster on it (Yap: decode 83 → 87 tok/s, 4 requests 210 → 233).
+
+### Fixed
+- A model whose only files on the Spark are a drafter it shares with another model (Arete 27B, Qwen3.8 27B) shows Download, not Failed or a partial download.
 
 ## [1.18.1] - 2026-12-18
 

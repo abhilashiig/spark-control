@@ -5,8 +5,11 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Changed
+- TensorFold: Spark Control needs TensorFold 1.3.10 or newer again, since no model in its list needs 1.4.2 any more.
+
 ### Removed
-- Qwen4 35B-A3B FP8 from the TensorFold list: TensorFold can't read its tokenizer. It's still available under vLLM.
+- Qwen4 35B-A3B FP8 and Qwen4 35B-A3B NVFP4 from the TensorFold list: TensorFold can't read their tokenizer. Both are still available under vLLM.
 
 ## [1.18.4] - 2026-12-19
 

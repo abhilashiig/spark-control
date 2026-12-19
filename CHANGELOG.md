@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.18.4] - 2026-12-19
+
 ### Added
 - TensorFold: Qwen4 35B-A3B FP8 and Qwen4 35B-A3B NVFP4, with images and MTP drafts. They use the same files as vLLM's Qwen4 35B-A3B and its NVFP4 version, so if you already have those, Download only checks the files and Delete leaves them in place.
 

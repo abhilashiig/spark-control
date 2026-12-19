@@ -570,12 +570,21 @@ check(VLLM.retiredImages.allSatisfy { old in VLLM.synced(viStart.replacingOccurr
       && !VLLM.removeScript(keeping: ["docker run " + VLLM.retiredImages[1] + " x"]).contains(VLLM.retiredImages[1])
       && VLLM.synced(viStart.replacingOccurrences(of: VLLM.image, with: vx.image!), model: vi.id).contains(vx.image!),
       "saved commands on an older vLLM image move to this one; Update and Remove clear older images no saved model runs; other images stay")
+func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).sorted() }
 // A model with a patched model file: Download fetches and checks it, Start mounts it, Delete removes it
 let vm = VLLM.model("muse-glimmer-1.5-30b")!, vmStart = VLLM.startCommand(vm, port: 1, name: "m")
 check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + VLLM.image)
       && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
       && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
       "Muse Glimmer mounts its patched model file; other models don't")
+let vmOG = VLLM.startCommand(vm.tuned(.og), port: 1, name: "m"), vmLore = VLLM.startCommand(vm.tuned(.lore), port: 1, name: "m")
+check(vm.modeChoices == [.yap, .lore, .og] && VLLM.legacyMode(vm.id) == .og
+      && vmStart.contains(#"--kernel-config '{"linear_backend_per_quant""#) && vmStart.contains(#""attention_backend":"TRITON_ATTN","model""#)
+      && vmStart.contains("--kv-cache-dtype fp8") && !vmLore.contains("--kv-cache-dtype") && vmLore.contains("--attention-backend FLASHINFER")
+      && vmOG.contains("--max-num-batched-tokens 8192") && !vmOG.contains("TRITON_ATTN") && !vmOG.contains("--limit-mm")
+      && words(VLLM.withMode(VLLM.withMode(vmOG, from: .og, to: .yap, model: vm), from: .yap, to: .og, model: vm)) == words(vmOG)
+      && words(VLLM.withMode(vmStart, from: .yap, to: .lore, model: vm)) == words(vmLore),
+      "Muse Glimmer: Yap and Lore add the faster kernels without video, Lore's KV cache is BF16, OG is the recipe; saved ones are OG")
 let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
 check(vq4Start.contains(VLLM.image + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")
@@ -634,7 +643,6 @@ check(vq4nOld.contains("nvfp4 --attention") && vq4nSynced.contains("--kv-cache-d
       && VLLM.synced(vq4Lore, model: vq4.id, mode: .lore) == vq4Lore,
       "saved Qwen4 commands move off the NVFP4 KV cache (no CAKE kernels on GB10) to FP8 at the mode's memory; current ones stay")
 // Switching modes swaps only the flags that differ, keeps the context and drafts, and resets memory to the mode's
-func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).sorted() }
 let loreToYap = VLLM.withMode(vq4Lore, from: .lore, to: .yap, model: vq4), yapToLore = VLLM.withMode(loreToYap, from: .yap, to: .lore, model: vq4)
 let yapToOG = VLLM.withMode(vq4Yap, from: .yap, to: .og, model: vq4)
 check(words(loreToYap) == words(VLLM.withContext(vq4Yap, 262_144)) && words(yapToLore) == words(vq4Lore)

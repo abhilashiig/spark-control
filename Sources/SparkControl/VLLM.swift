@@ -124,6 +124,10 @@ enum VLLM {
     static let qwen4FastSpec = qwen4Spec + #","draft_lm_head_quantization":"nvfp4""#
     static let qwen4Flags = ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"]
     /// Lifts MTP's 2048-token prefill cap.
+    static let museFastSpec = #""method":"dflash","attention_backend":"TRITON_ATTN""#
+    static let museFast = [#"--limit-mm-per-prompt '{"video":0}'"#,
+                           #"--kernel-config '{"linear_backend_per_quant":{"nvfp4_w4a4":"flashinfer_cudnn","nvfp4_w4a16":"humming"}}'"#,
+                           "--performance-mode interactivity", "--max-num-batched-tokens 16384"]
     static let bigPrefill = ["--max-num-batched-tokens", "16384"]
     /// The BF16 GDN, shared-expert and attention projections quantized to FP8 per channel at load, and the 20.5 GB
     /// N-gram table left on disk (page cache) instead of in vLLM's memory.
@@ -228,18 +232,35 @@ enum VLLM {
               note: "Thinking Machines' looped MoE with images, NVFP4 + MXFP8, 1M-token window; starts at 262k."),
         // No vLLM release serves 1.5 yet: tonyd2wild's DGX Spark recipe, this nightly plus muse_glimmer.py from
         // the open draft PR #75696 at 9a768a06 (the path below is this image's). Their GB10 run: 24.7 GiB weights + runtime, 8.3 GiB peak activations,
-        // FP8 KV 64.3 GiB = 9.62M tokens (2026-12). Not measured here yet.
+        // FP8 KV 64.3 GiB = 9.62M tokens (2026-12).
+        // OG, their recipe (2026-12-19, app benchmark): decode 89/106/77/59 tok/s after 32k/64k/128k/200k prompts, prefill
+        // 1,949 → 1,360 tok/s, 1/2/4 requests 86/165/282; 50.3 GB peak at 0.41, KV pool 2.55M tokens.
+        // Yap (2026-12-19, same Spark and image): cuDNN W4A4 + Humming W4A16 kernels (auto picks CUTLASS + Marlin on
+        // sm_121), interactivity mode, 16384 batched tokens, Triton attention for the drafter (FlashInfer can't update its
+        // metadata in place in full CUDA graphs) and no video (encoder profiling 169 s → 12 s; images still work).
+        // Prefill +28-50% (32k prompt 16.8 s → 11.2 s to first token); fixed prompts decode 101 → 119 at 1 request but
+        // 202 → 175 at 2 and 385 → 369 at 4; same coding outputs. KV pool 3.05M tokens at 0.41, 56.9 GB peak.
+        // Lore: Yap with a BF16 KV cache on FlashInfer (lossless; the checkpoint has no calibrated FP8 scales): prefill
+        // 2-4% faster than Yap at 128k-200k, decode at 200k 59 → 50; KV pool 1.71M tokens at 0.41.
+        // Measured worse: b12x linear (prefill -15-38%) and B12X attention (-48%, HTTP 500 at 2+ requests).
+        // baseGB for Yap and Lore derived from those pool sizes at 7.6 / 15.2 GB of KV per 1M tokens, rounded up.
         Model(id: "muse-glimmer-1.5-30b", name: "Muse Glimmer 1.5 30B",
               repo: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4", revision: "10be8b0abc62ea899ac715f7d9ad29517b203604"),
               drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
               patch: .init(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
                            sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
                            path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py"),
-              suggested: 15, spec: #""method":"dflash""#, fixedDrafts: true,
+              suggested: 15, spec: museFastSpec, fixedDrafts: true,
               parsers: ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"],
-              flags: ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"],
-              window: 1_048_576, memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6,
-              note: "Meta's dense 30B with images, NVFP4, FP8 KV cache, DFlash-2 drafts and a 1M-token window. Runs with the model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced."),
+              flags: museFast + ["--kv-cache-dtype fp8"],
+              window: 1_048_576, memoryGB: 54, baseGB: 31.5, kvGBPerMillion: 7.6,
+              note: "Meta's dense 30B with images, NVFP4, DFlash-2 drafts and a 1M-token window. Yap and Lore take no video; Lore keeps the KV cache lossless in BF16, slower to decode at long contexts. Runs with the model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced.",
+              modes: [
+                .init(mode: .lore, spec: museFastSpec, flags: museFast + ["--attention-backend FLASHINFER"], memoryGB: 54,
+                      baseGB: 28.5, kvGBPerMillion: 15.2),
+                .init(mode: .og, spec: #""method":"dflash""#, flags: ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"],
+                      memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6),
+              ]),
     ]
 
     static func model(_ id: String?) -> Model? { catalog.first { $0.id == id } }

@@ -5,8 +5,13 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.18.3] - 2026-12-19
+
 ### Added
-- vLLM: Muse Glimmer 1.5 30B gets Yap, Lore and OG modes. Yap (the new default) reads prompts 28–50% faster (a 32k-token prompt starts replying in 11 s instead of 17 s) and decodes faster for one request. Lore keeps the KV cache lossless. OG is the published recipe. Yap and Lore take images but not video. Models you've already saved stay on OG.
+- vLLM: Muse Glimmer 1.5 30B gets Yap and OG modes. Yap (the new default) reads prompts 28–50% faster (a 200k-token prompt starts replying in 115 s instead of 147 s) and decodes as fast as before, at about 7 GB more memory. It takes images but not video. OG is the published recipe. Models you've already saved stay on OG.
+
+### Changed
+- A vLLM model's mode, context and drafts now sit at the top of its Configuration tab.
 
 ## [1.18.2] - 2026-12-19
 

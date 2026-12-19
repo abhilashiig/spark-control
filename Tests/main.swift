@@ -577,14 +577,16 @@ check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\"
       && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
       && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
       "Muse Glimmer mounts its patched model file; other models don't")
-let vmOG = VLLM.startCommand(vm.tuned(.og), port: 1, name: "m"), vmLore = VLLM.startCommand(vm.tuned(.lore), port: 1, name: "m")
-check(vm.modeChoices == [.yap, .lore, .og] && VLLM.legacyMode(vm.id) == .og
+let vmOG = VLLM.startCommand(vm.tuned(.og), port: 1, name: "m")
+let vmLoreSaved = vmStart.replacingOccurrences(of: " --kv-cache-dtype fp8", with: "") + " --attention-backend FLASHINFER"
+var vmLore = Recipe(name: "m", startCommand: vmLoreSaved, stopCommand: ""); vmLore.vllm = vm.id; vmLore.mode = .lore
+let vmLoreNow = vmLore.migrated(defaultPort: 1)
+check(vm.modeChoices == [.yap, .og] && VLLM.legacyMode(vm.id) == .og
       && vmStart.contains(#"--kernel-config '{"linear_backend_per_quant""#) && vmStart.contains(#""attention_backend":"TRITON_ATTN","model""#)
-      && vmStart.contains("--kv-cache-dtype fp8") && !vmLore.contains("--kv-cache-dtype") && vmLore.contains("--attention-backend FLASHINFER")
-      && vmOG.contains("--max-num-batched-tokens 8192") && !vmOG.contains("TRITON_ATTN") && !vmOG.contains("--limit-mm")
+      && vmStart.contains("--kv-cache-dtype fp8") && vmOG.contains("--max-num-batched-tokens 8192") && !vmOG.contains("TRITON_ATTN") && !vmOG.contains("--limit-mm")
       && words(VLLM.withMode(VLLM.withMode(vmOG, from: .og, to: .yap, model: vm), from: .yap, to: .og, model: vm)) == words(vmOG)
-      && words(VLLM.withMode(vmStart, from: .yap, to: .lore, model: vm)) == words(vmLore),
-      "Muse Glimmer: Yap and Lore add the faster kernels without video, Lore's KV cache is BF16, OG is the recipe; saved ones are OG")
+      && vmLoreNow.mode == .yap && !vmLoreNow.startCommand.contains("FLASHINFER") && vmLoreNow.startCommand.contains(" --kv-cache-dtype fp8"),
+      "Muse Glimmer: Yap adds the faster kernels without video, OG is the recipe; saved ones are OG, a saved Lore becomes Yap")
 let vq4 = VLLM.model("qwen4-35b-a3b")!, vq4Start = VLLM.startCommand(vq4.tuned(.og), port: 18305, name: "qwen4-35b-a3b")
 check(vq4Start.contains(VLLM.image + " Qwen/Qwen4-35B-A3B-FP8 --revision aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c")
       && vq4Start.contains("--reasoning-parser qwen4 --enable-auto-tool-choice --tool-call-parser qwen4")

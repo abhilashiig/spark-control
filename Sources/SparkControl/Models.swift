@@ -235,6 +235,12 @@ extension Recipe {
             r.mode = r.startCommand.contains(" --engram-config ") ? .yap : legacy
         }
         if let to = VLLM.retired[r.vllm ?? ""] { r.vllm = to.id }
+        // Muse Glimmer's Lore (BF16 KV cache) came and went in 1.18.3: back to Yap's FP8 cache.
+        if r.mode == .lore, let m = VLLM.model(r.vllm), !m.modeChoices.contains(.lore) {
+            r.startCommand = r.startCommand.replacingOccurrences(of: " --attention-backend FLASHINFER", with: "")
+            if !r.startCommand.contains("--kv-cache-dtype") { r.startCommand += " --kv-cache-dtype fp8" }
+            r.mode = .yap
+        }
         r.startCommand = VLLM.synced(r.startCommand, model: r.vllm, mode: r.mode)
         if r.tensorfold != nil, r.stopCommand == TensorFold.legacyStopCommand {
             r.stopCommand = TensorFold.stopCommand(port: r.port ?? defaultPort)

@@ -307,6 +307,11 @@ struct ModelView: View {
     }
 
     @ViewBuilder private func configuration(_ r: Binding<Recipe>) -> some View {
+        if let m = VLLM.model(r.wrappedValue.vllm) {
+            group("vLLM", "Changes apply at the next start.") {
+                VLLMSection(recipe: r, base: m).padding(16)
+            }
+        }
         group("Recipe", "How Spark Control starts, checks and stops this model.") {
             row("Name") { TextField("Name", text: r.name, prompt: Text("Untitled")).multilineTextAlignment(.trailing) }
             Hairline()
@@ -344,11 +349,6 @@ struct ModelView: View {
         if let m = TensorFold.model(r.wrappedValue.tensorfold) {
             group("TensorFold", TensorFoldSection.footer(TensorFold.context(of: r.wrappedValue.startCommand), model: m)) {
                 TensorFoldSection(recipe: r, model: m).padding(16)
-            }
-        }
-        if let m = VLLM.model(r.wrappedValue.vllm) {
-            group("vLLM", "Changes apply at the next start.") {
-                VLLMSection(recipe: r, base: m).padding(16)
             }
         }
     }

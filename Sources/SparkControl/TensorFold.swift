@@ -70,8 +70,6 @@ enum TensorFold {
         var yarn = false
         /// The checkpoint carries an MTP head to draft with.
         var mtp = false
-        /// TensorFold reads the format but has no record of it on one GB10.
-        var untested = false
 
         /// What speculative drafts come from, when anything beyond copies does.
         var drafts: String? {
@@ -143,14 +141,14 @@ enum TensorFold {
         Model(id: "qwen3.8-flash-next-nvfp4", name: "Qwen3.8 Flash Next NVFP4",
               repo: Repo(id: "nvidia/Qwen3.8-Flash-Next-NVFP4", revision: "fc694b54fb0174e0913e6adf86691ef85a4ead47"),
               note: "NVIDIA NVFP4 with MTP, the checkpoint blazux's vLLM recipe serves. About 73 GiB on the GPU; its n-gram table stays mapped from disk.",
-              mtp: true, untested: true),
+              mtp: true),
         // TensorFold 1.3.10's release pack: routed experts at 4.5 bpw (TFP6), shared at 6, every other tensor BF16
         // (held-out KL 0.023 against BF16). 62.7 GiB, 38 GiB of it the BF16 n-gram table. 1.3.10 checked it on an
         // RTX 5090 only, with drafts off, and bundles its tokenizer for this revision alone.
         Model(id: "qwen4-35b-a3b-tfq-ultra", name: "Qwen4 35B-A3B TFQ Ultra",
               repo: Repo(id: "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw", revision: "76b5c11840f0abd833ff81c7cdd431837a848249"),
               note: "TensorFold's near-lossless TFQ pack: 4.5-bit experts, everything else BF16. About 63 GiB, most of it the n-gram table.",
-              window: 1_048_576, startWindow: 262_144, untested: true),
+              window: 1_048_576, startWindow: 262_144),
         // Qwen's official Block-FP8 checkpoint, which TensorFold's CUDA engine serves since 1.4.2 (#7335), with --vision on
         // the Flash Next CUDA path since 1.4.1 (#6590) and the MTP head drafting by default. Pinned to the vLLM entry's
         // revision, so a Spark that has it for vLLM downloads nothing, and Delete keeps the folder (it was there first).
@@ -158,7 +156,14 @@ enum TensorFold {
               repo: Repo(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c"),
               flags: ["--vision"],
               note: "Qwen's official FP8 with images and MTP drafts, the same files vLLM's Qwen4 35B-A3B uses.",
-              window: 1_048_576, startWindow: 262_144, mtp: true, untested: true),
+              window: 1_048_576, startWindow: 262_144, mtp: true),
+        // RadixArk's ModelOpt MIXED_PRECISION (NVFP4 routed experts, FP8 N-gram table, BF16 attention, vision and MTP),
+        // also served on CUDA since 1.4.2 (#7335). Pinned to the vLLM entry's revision, like the FP8 one above.
+        Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
+              repo: Repo(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "b5e5f103d0413640b83981af5b9cb932fd0e6d53"),
+              flags: ["--vision"],
+              note: "RadixArk's NVFP4 experts with an FP8 N-gram table, images and MTP drafts, the same files vLLM's Qwen4 35B-A3B NVFP4 uses.",
+              window: 1_048_576, startWindow: 262_144, mtp: true),
         Model(id: "kolibri-1", name: "Kolibri-1 (research)",
               repo: Repo(id: "Aleph-Alpha/Kolibri-1", revision: "e52eb4627d11516b0c01de49210ab5a4e4061444"),
               note: "Block FP8, text only. A research model."),

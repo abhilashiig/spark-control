@@ -361,20 +361,12 @@ struct TensorFoldView: View {
     var body: some View {
         let items = TensorFold.catalog.map(CatalogItem.tf)
         let shown = items.filter { filter.keeps($0, state) }
-        let tested = shown.filter { if case .tf(let m) = $0 { !m.untested } else { true } }
-        let untested = shown.filter { !tested.contains($0) }
         VStack(alignment: .leading, spacing: 0) {
             EngineRow(removing: $removing, manual: $manual)
-            CatalogSection("Tested models", state.catalogSummary(items)) {
-                ForEach(tested) { ModelRow(item: $0, selection: $selection, deleting: $deleting) }
+            CatalogSection("Models for TensorFold", state.catalogSummary(items)) {
+                ForEach(shown) { ModelRow(item: $0, selection: $selection, deleting: $deleting) }
             } trailing: {
                 Segments(selection: $filter, options: CatalogFilter.allCases.map { ($0, $0.rawValue) })
-            }
-            if !untested.isEmpty {
-                CatalogSection("Not tested on one GB10",
-                               "May refuse to start or run slower than expected.") {
-                    ForEach(untested) { ModelRow(item: $0, selection: $selection, deleting: $deleting) }
-                }
             }
         }
         .catalogPage("TensorFold", deleting: $deleting)

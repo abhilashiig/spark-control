@@ -6,10 +6,13 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ## [Unreleased]
 
 ### Added
-- TensorFold: Qwen4 35B-A3B FP8, Qwen's official FP8 with images and MTP drafts. It uses the same files as vLLM's Qwen4 35B-A3B, so if you already have that model, Download only checks the files and Delete leaves them in place. Listed as untested until it has run on a Spark.
+- TensorFold: Qwen4 35B-A3B FP8 and Qwen4 35B-A3B NVFP4, with images and MTP drafts. They use the same files as vLLM's Qwen4 35B-A3B and its NVFP4 version, so if you already have those, Download only checks the files and Delete leaves them in place.
 
 ### Changed
-- TensorFold: Spark Control now needs TensorFold 1.4.2 or newer, the first release that serves Qwen4's FP8 checkpoint on the Spark. An older engine on the Spark is flagged.
+- TensorFold: Spark Control now needs TensorFold 1.4.2 or newer, the first release that serves Qwen4's FP8 and NVFP4 checkpoints on the Spark. An older engine on the Spark is flagged.
+
+### Removed
+- TensorFold: the "Not tested on one GB10" list. Every TensorFold model now shows under Models for TensorFold.
 
 ## [1.18.3] - 2026-12-19
 

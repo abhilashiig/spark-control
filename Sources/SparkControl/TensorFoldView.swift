@@ -312,7 +312,7 @@ extension AppState {
     }
 
     func unslothInstall() async {
-        guard !tfBusy else { return }
+        guard !tfBusy, !unslothBusy else { return }
         tfBusy = true
         tfLog = []
         defer { tfBusy = false }
@@ -323,7 +323,7 @@ extension AppState {
     }
 
     func unslothRemove() async {
-        guard !tfBusy else { return }
+        guard !tfBusy, !unslothBusy else { return }
         tfBusy = true
         tfLog = []
         defer { tfBusy = false }
@@ -336,7 +336,7 @@ extension AppState {
     /// Starts Studio if needed and opens it in the browser through the SSH tunnel. Nothing is stopped for it:
     /// it holds little memory until a run starts, and how much a run takes is up to the settings chosen there.
     func unslothOpen() async {
-        guard !unslothBusy, let target = sshTarget else { return }
+        guard !unslothBusy, !tfBusy, let target = sshTarget else { return }
         unslothBusy = true
         defer { unslothBusy = false }
         if !tf.unslothRunning {
@@ -354,7 +354,7 @@ extension AppState {
     }
 
     func unslothStop() async {
-        guard !unslothBusy else { return }
+        guard !unslothBusy, !tfBusy else { return }
         unslothBusy = true
         defer { unslothBusy = false }
         _ = await tfRun(Unsloth.stopCommand, timeout: 30)
@@ -546,15 +546,17 @@ struct UnslothView: View {
                 if state.tfBusy {
                     ProgressView().controlSize(.small)
                 } else if let version {
+                    // Update replaces the Python environment Studio runs from, so only while it's stopped.
                     if version.compare(Unsloth.version, options: .numeric) == .orderedAscending {
                         Button("Update") { Task { await state.unslothInstall() } }
-                            .buttonStyle(PillButtonStyle(large: true)).disabled(state.route == nil)
+                            .buttonStyle(PillButtonStyle(large: true)).disabled(state.route == nil || state.unslothBusy || running)
+                            .help(running ? "Stop Studio to update it" : "")
                     }
                     Button("Remove…") { removing = true }
-                        .buttonStyle(PillButtonStyle(large: true, tint: .danger)).disabled(state.route == nil)
+                        .buttonStyle(PillButtonStyle(large: true, tint: .danger)).disabled(state.route == nil || state.unslothBusy)
                 } else {
                     Button("Install") { Task { await state.unslothInstall() } }
-                        .buttonStyle(PillButtonStyle(filled: true, large: true)).disabled(state.route == nil)
+                        .buttonStyle(PillButtonStyle(filled: true, large: true)).disabled(state.route == nil || state.unslothBusy)
                 }
             } log: {}
 

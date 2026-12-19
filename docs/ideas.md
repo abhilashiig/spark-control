@@ -25,3 +25,15 @@ so training → ▶︎ happens without leaving the app.
 - Unsloth's HF quants (hf.co/unsloth/...) likely already work through HF search, Ollama and vLLM; no integration needed.
 
 **Gating question:** do we (or the people we hand the app to) actually fine-tune? If not, YAGNI.
+
+## Muse Glimmer Yap: ideas from tonyd2wild's tuned recipe (noted 2026-12-20, not measured)
+
+Source: github.com/tonyd2wild/Muse-Glimmer-1.5-30B-NVFP4-DGX-Spark ("Opt5a", updated 2026-12-19). Same image,
+weights and drafter as our Yap; their W4A4 layers run on Humming, ours on cuDNN (cuDNN prefills long prompts faster).
+
+- **Compilation settings:** `fuse_norm_quant: true` and more CUDA graph capture sizes (up to 512). Cheap, and where
+  most of their decode gain comes from (79.6 vs 82.6 ms/step). Keeps our cuDNN prefill.
+- **`kv_cache_planning` overlay:** fixes hybrid KV block padding; a bigger KV pool for the same memory (+6% for them).
+- **A needle test:** we've never measured long-context recall with our uncalibrated FP8 KV cache (theirs: 5/5 to 500k).
+
+A/B each against current Yap on an idle Spark before shipping.

@@ -5,13 +5,15 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.19.0] - 2026-12-19
+
 ### Added
 - Ollama page: Delete… removes a pulled model from the Spark. It's off while a model using it is loaded.
 - Unsloth page for fine-tuning: installs Unsloth Studio on the Spark (no sudo), starts it, and opens it in this Mac's browser through an SSH tunnel, so it isn't reachable from the network. Starting a model never stops Studio, so a training run isn't cut short.
 - Downloading a TensorFold or vLLM model copies it from a backup drive plugged into the Spark when the backup has it, which is much faster than downloading it again. Anything the backup lacks still downloads from Hugging Face.
 
 ### Changed
-- Hugging Face page: models you have and models to find are now two tabs, On the Spark and Discover. Typing in the search box jumps to Discover and shows results as you type, at the top of the page. Discover opens on trending models and sorts by trending, downloads, likes or last update. Each result shows its task, library and last update, and its size as soon as it's known. Downloading shows progress and Cancel in the result itself, and a model you already have shows as On the Spark.
+- Hugging Face page: models you have and models to find are now two tabs, On the Spark and Discover. Typing in the search box jumps to Discover and shows results as you type, at the top of the page. Discover opens on trending models and sorts by trending, downloads, likes or last update. Each result shows its task, library and last update. Downloading shows progress and Cancel in the result itself, and a model you already have shows as On the Spark.
 - Hugging Face Discover: Download… opens a list of a GGUF repo's quants with their sizes, and pulls the one you pick straight into Ollama, vision projector included, then opens the Ollama page to show its progress. Quants too big for the Spark's memory, or split into parts (Ollama can't pull those from Hugging Face), are marked. Once a quant is pulled, Set Up adds it as a model, named after the repo and quant. Other repos still download whole, with their size shown before you start.
 - Hugging Face Discover reads a repo's files only when you open its Download…, so searching no longer runs into Hugging Face's rate limit.
 - Search boxes: Esc clears the search and ⌘F jumps to it.

@@ -229,7 +229,11 @@ enum TensorFold {
           b=$(( $(du -sbcL "${dirs[@]}" 2>/dev/null | tail -1 | cut -f1) + inc ))
           # Done only while every repo is there: a drafter added to a model's entry later still needs downloading.
           all=1; for x in "${dirs[@]}"; do [ -d "$x" ] || all=0; done
+          # None of its own weights, only a repo it shares (a drafter another model downloaded): not downloaded,
+          # whatever an old log says.
+          own=1; [ $# -gt 1 ] && [ ! -d "$H/${1%@*}" ] && own=0
           if [ -f "$D/$id.pid" ] && kill -0 "$(cat "$D/$id.pid")" 2>/dev/null; then st=running
+          elif [ $own = 0 ]; then st=none; b=0
           # A model with its own vLLM image (IMG) is done only while that image is there too.
           elif [ -f "$D/$id.ok" ] && [ $all = 1 ] && { [ -z "$IMG" ] || docker image inspect "$IMG" >/dev/null 2>&1; }; then st=done
           elif [ -f "$D/$id.ok" ]; then st=none

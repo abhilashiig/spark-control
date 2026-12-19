@@ -336,6 +336,12 @@ try! Data().write(to: data.appending(path: "lfm2.5-24b-a2b.ok"))  // marker left
 try! Data("› downloading 40%\r› downloading 41%\n".utf8).write(to: data.appending(path: "gemma-4-31b.log"))
 try! Data("\(getpid())".utf8).write(to: data.appending(path: "gemma-4-31b.pid"))
 try! Data("error: 404\n".utf8).write(to: data.appending(path: "kolibri-1.log"))
+// Arete: an old log, its weights gone, only the drafter it shares with other models left
+let ar = TensorFold.model("arete-27b")!
+try! Data("stored z-lab/Qwen3.8-27B-DFlash2\n".utf8).write(to: data.appending(path: "arete-27b.log"))
+let arDrafter = home.appending(path: ".cache/huggingface/hub/\(ar.drafter!.cacheName)/snapshots/x")
+try! FileManager.default.createDirectory(at: arDrafter, withIntermediateDirectories: true)
+try! Data(count: 4096).write(to: arDrafter.appending(path: "model.safetensors"))
 let (code, statusOut) = bash(TensorFold.statusScript(), env: ["HOME": home.path, "PATH": "/usr/bin:/bin"])
 try? FileManager.default.removeItem(at: home)
 let st = TensorFold.parseStatus(statusOut)
@@ -344,6 +350,8 @@ check(st.models["qwen3.5-2b"]?.download == .done && st.models["kolibri-1"]?.down
       && st.models["kolibri-1"]?.message == "error: 404" && st.models["qwen3.8-27b"]?.download == TensorFold.Download.none
       && st.models["lfm2.5-24b-a2b"]?.download == TensorFold.Download.none,
       "download states from markers; a marker counts only while every repo is there")
+check(st.models["arete-27b"]?.download == TensorFold.Download.none && st.models["arete-27b"]?.bytes == 0,
+      "a model with only a shared drafter on disk reads as not downloaded, not failed or partly downloaded")
 check(st.models["gemma-4-31b"]?.download == .running && st.models["gemma-4-31b"]?.message == "› downloading 41%", "running download shows its last progress line")
 // Updates: only a newer plain X.Y.Z counts; each install keeps the version it replaced, rollback swaps them.
 check(TensorFold.isNewer("1.2.10", than: "1.2.9") && TensorFold.isNewer("2.0.0", than: "1.9.9") && !TensorFold.isNewer("1.2.6", than: "1.2.6")

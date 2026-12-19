@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Fixed
+- A model whose only files on the Spark are a drafter it shares with another model (Arete 27B, Qwen3.8 27B) shows Download, not Failed or a partial download.
+
 ### Added
 - vLLM: Muse Glimmer 1.5 30B (NVFP4, images, DFlash-2 drafts, 1M-token window), with the model file from a draft vLLM PR, which Download fetches.
 

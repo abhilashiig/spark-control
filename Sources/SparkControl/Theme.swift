@@ -589,6 +589,7 @@ struct HeaderSearch: View {
     var prompt = "Search"
     var width: CGFloat? = 200
     var onSubmit: () -> Void = {}
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -597,7 +598,9 @@ struct HeaderSearch: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.text)
+                .focused($focused)
                 .onSubmit(onSubmit)
+                .onExitCommand { text = "" }
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
@@ -611,6 +614,9 @@ struct HeaderSearch: View {
         .frame(maxWidth: width == nil ? .infinity : nil)
         .background(Color(light: 0xF4F4F5, dark: 0x131316, nvidia: 0x1A1A1A), in: RoundedRectangle(cornerRadius: .corner(9), style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: .corner(9), style: .continuous).strokeBorder(Color(light: 0xE4E4E7, dark: 0x26262B, nvidia: 0x333333)))
+        .background {
+            Button("Find") { focused = true }.keyboardShortcut("f").opacity(0).allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 }
 

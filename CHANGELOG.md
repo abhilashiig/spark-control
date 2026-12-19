@@ -10,6 +10,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - Downloading a TensorFold or vLLM model copies it from a backup drive plugged into the Spark when the backup has it, which is much faster than downloading it again. Anything the backup lacks still downloads from Hugging Face.
 
 ### Changed
+- Hugging Face page: models you have and models to find are now two tabs, On the Spark and Discover. Typing in the search box jumps to Discover and shows results as you type, at the top of the page. Discover opens on trending models and sorts by trending, downloads, likes or last update. Each result shows its task, library and last update, and its size as soon as it's known. Downloading shows progress and Cancel in the result itself, and a model you already have shows as On the Spark.
+- Search boxes: Esc clears the search and ⌘F jumps to it.
 - TensorFold: Spark Control needs TensorFold 1.3.10 or newer again, since no model in its list needs 1.4.2 any more.
 
 ### Fixed

@@ -73,15 +73,20 @@ extension AppState {
         await hfRefresh()
     }
 
-    func hfSearch(_ query: String) async {
+    /// A newer search cancels this one. Results show at once; each size follows as its repo's file list arrives.
+    func hfSearch(_ s: HF.Search) async {
         hfSearching = true
-        defer { hfSearching = false }
-        guard let results = await HF.search(query.trimmingCharacters(in: .whitespaces)) else {
-            event("Couldn't search Hugging Face")
-            return
-        }
+        hfSearchFailed = false
+        let results = await HF.search(s.query, sort: s.sort)
+        guard !Task.isCancelled else { return }
+        hfSearching = false
+        guard let results else { hfSearchFailed = true; return }
         hfResults = results
-        hfQuery = query
+        hfSearched = s
+        await withTaskGroup(of: (String, Int64?).self) { group in
+            for r in results where hfSizes[r.id] == nil { group.addTask { (r.id, await HF.size(r.id)) } }
+            for await (id, size) in group { if let size { hfSizes[id] = size } }
+        }
     }
 
     func hfDownload(_ repo: String) async {
@@ -162,12 +167,67 @@ extension AppState {
 // MARK: Hugging Face
 
 struct HuggingFaceView: View {
+    private enum Tab { case spark, discover }
+
     @Environment(AppState.self) private var state
     @State private var deleting: HF.Repo?
     @State private var signingIn = false
+    @State private var tab = Tab.spark
     @State private var query = ""
+    @AppStorage("hfSort") private var sort = HF.Sort.trending
+
+    private var search: HF.Search { HF.Search(query: query.trimmingCharacters(in: .whitespaces), sort: sort) }
 
     var body: some View {
+        Group {
+            switch tab {
+            case .spark: sparkForm
+            case .discover: discoverForm
+            }
+        }
+        .pageHeader("Hugging Face") {
+            Segments(selection: $tab, options: [(.spark, "On the Spark"), (.discover, "Discover")])
+            HeaderSearch(text: $query, prompt: "Search Hugging Face", width: 240)
+            Button {
+                Task {
+                    await state.hfRefresh()
+                    if tab == .discover { await state.hfSearch(search) }
+                }
+            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .help("Refresh")
+                .disabled(state.route == nil)
+        }
+        .onChange(of: query) { if !query.isEmpty { tab = .discover } }
+        // Typing waits for a pause; a newer search cancels this one.
+        .task(id: tab == .discover ? search : nil) {
+            guard tab == .discover, state.hfSearched != search || state.hfResults == nil || state.hfSearching else { return }
+            if state.hfResults != nil, state.hfSearched?.query != search.query {
+                try? await Task.sleep(for: .milliseconds(300))
+                if Task.isCancelled { return }
+            }
+            await state.hfSearch(search)
+        }
+        .task {
+            await state.hfRefresh()
+            if state.hf?.signedIn == true { await state.hfLoadAccount() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                if state.hf?.repos.contains(where: { $0.state == .downloading }) == true
+                    || state.hf?.downloads.contains(where: { $0.state == .running }) == true { await state.hfRefresh() }
+            }
+        }
+        .sheet(isPresented: $signingIn) { HFSignInSheet() }
+        .confirmationDialog("Delete \(deleting?.repo ?? "") from the Spark?",
+                            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                            presenting: deleting) { r in
+            Button("Delete", role: .destructive) { Task { await state.hfDelete(r) } }
+        } message: { r in
+            let models = state.hfModels(r).map(\.name)
+            Text("Frees \(r.bytes.formatted(.byteCount(style: .file))).\(models.isEmpty ? "" : " \(models.joined(separator: ", ")) will need it downloaded again.") This can't be undone.")
+        }
+    }
+
+    private var sparkForm: some View {
         Form {
             Section {
                 HStack(spacing: 12) {
@@ -226,58 +286,68 @@ struct HuggingFaceView: View {
                 if state.hf == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 } else if repos.allSatisfy({ $0.state == .downloading }) {
-                    Text("Nothing downloaded yet.").foregroundStyle(.secondary)
+                    HStack {
+                        Text("Nothing downloaded yet.").foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Discover Models") { tab = .discover }
+                    }
                 }
                 ForEach(repos.filter { $0.state != .downloading }) { RepoRow(repo: $0, deleting: $deleting) }
             } header: {
                 Text("Downloaded")
             }
+        }
+        .page()
+    }
 
-            if state.hfSearching || state.hfResults != nil {
-                Section {
-                    if state.hfSearching {
-                        ProgressView().frame(maxWidth: .infinity)
-                    } else if let results = state.hfResults {
-                        if results.isEmpty { Text("No matching models.").foregroundStyle(.secondary) }
-                        ForEach(results) { resultRow($0) }
-                    }
-                } header: {
-                    Text(state.hfQuery.isEmpty ? "Most Downloaded on Hugging Face" : "Results for “\(state.hfQuery)”")
-                } footer: {
-                    Text("Downloads every file in the repo.")
+    private var discoverForm: some View {
+        Form {
+            let q = search.query
+            let local = q.isEmpty ? [] : (state.hf?.repos ?? []).filter { $0.repo.localizedCaseInsensitiveContains(q) }
+            if !local.isEmpty {
+                Section("On the Spark") {
+                    ForEach(local) { RepoRow(repo: $0, deleting: $deleting) }
                 }
+            }
+            Section {
+                if state.hfSearchFailed {
+                    HStack {
+                        Label("Couldn't reach Hugging Face. Check this Mac's internet connection.", systemImage: "wifi.exclamationmark")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Try Again") { Task { await state.hfSearch(search) } }
+                    }
+                } else if let results = state.hfResults {
+                    if results.isEmpty, !state.hfSearching {
+                        Text("No models match “\(state.hfSearched?.query ?? q)”.").foregroundStyle(.secondary)
+                    }
+                    ForEach(results) { resultRow($0) }
+                } else {
+                    ProgressView().frame(maxWidth: .infinity)
+                }
+            } header: {
+                HStack(spacing: 8) {
+                    Text(q.isEmpty ? "Hugging Face Models" : "Results for “\(q)”").lineLimit(1)
+                    if state.hfSearching, state.hfResults != nil { ProgressView().controlSize(.mini) }
+                    Spacer()
+                    Picker("Sort", selection: $sort) {
+                        ForEach(HF.Sort.allCases, id: \.self) { Text($0.label) }
+                    }
+                    .pickerStyle(.menu).labelsHidden().fixedSize()
+                    .textCase(nil)
+                }
+            } footer: {
+                Text("Download fetches every file in the repo.")
             }
         }
         .page()
-        .pageHeader("Hugging Face") {
-            HeaderSearch(text: $query, prompt: "Search Hugging Face models", width: 240) { Task { await state.hfSearch(query) } }
-            Button { Task { await state.hfRefresh() } } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .help("Refresh")
-                .disabled(state.route == nil)
-        }
-        .task {
-            await state.hfRefresh()
-            if state.hf?.signedIn == true { await state.hfLoadAccount() }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                if state.hf?.repos.contains(where: { $0.state == .downloading }) == true
-                    || state.hf?.downloads.contains(where: { $0.state == .running }) == true { await state.hfRefresh() }
-            }
-        }
-        .sheet(isPresented: $signingIn) { HFSignInSheet() }
-        .confirmationDialog("Delete \(deleting?.repo ?? "") from the Spark?",
-                            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
-                            presenting: deleting) { r in
-            Button("Delete", role: .destructive) { Task { await state.hfDelete(r) } }
-        } message: { r in
-            let models = state.hfModels(r).map(\.name)
-            Text("Frees \(r.bytes.formatted(.byteCount(style: .file))).\(models.isEmpty ? "" : " \(models.joined(separator: ", ")) will need it downloaded again.") This can't be undone.")
-        }
+        .opacity(state.hfSearching && state.hfSearched != search && state.hfResults != nil ? 0.6 : 1)
+        .animation(.easeOut(duration: 0.15), value: state.hfSearching)
     }
 
     private func jobRow(_ j: Job) -> some View {
         let got = state.hf?.repos.first { $0.repo == j.id }?.bytes ?? 0
-        let size = state.hfResults?.first { $0.id == j.id }?.size
+        let size = state.hfSizes[j.id]
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(j.id).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
@@ -303,28 +373,55 @@ struct HuggingFaceView: View {
 
     private func resultRow(_ r: HF.Result) -> some View {
         let have = state.hf?.repos.first { $0.type == "model" && $0.repo == r.id }
-        let busy = state.hf?.downloads.contains { $0.id == r.id && $0.state == .running } == true
-        let tooBig = (r.size ?? 0) > (state.hf?.free ?? .max) - (have?.bytes ?? 0)
-        var facts = [r.library, "↓ " + r.downloads.formatted(.number.notation(.compactName)),
+        let job = state.hf?.downloads.first { $0.id == r.id && $0.state == .running }
+        let size = state.hfSizes[r.id]
+        let tooBig = (size ?? 0) > (state.hf?.free ?? .max) - (have?.bytes ?? 0)
+        let owner = r.id.split(separator: "/").dropLast().joined(separator: "/")
+        let name = r.id.split(separator: "/").last.map(String.init) ?? r.id
+        var facts: [String] = [r.task.map { $0.replacingOccurrences(of: "-", with: " ").capitalized }, r.library,
+                     "↓ " + r.downloads.formatted(.number.notation(.compactName)),
                      "♥ " + r.likes.formatted(.number.notation(.compactName))].compactMap { $0 }
-        if r.gated { facts.append(state.hf?.signedIn == true ? "Gated: accept its terms on huggingface.co first" : "Gated: sign in first") }
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Link(r.id, destination: URL(string: "https://huggingface.co")!.appending(path: r.id))
+        if let d = r.updated { facts.append("Updated " + d.formatted(.relative(presentation: .named))) }
+        return HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(Text(owner.isEmpty ? "" : owner + "/").foregroundStyle(Color.text3))\(Text(name).fontWeight(.medium))")
                     .font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
-                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(r.gated ? .orange : .secondary).lineLimit(1)
+                Text(facts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if r.gated {
+                    Text(state.hf?.signedIn == true ? "Gated: accept its terms on huggingface.co first" : "Gated: sign in first")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+                if job != nil {
+                    let got = have?.bytes ?? 0
+                    if let size, size > 0 { ProgressView(value: min(Double(got) / Double(size), 1)).padding(.top, 2) }
+                    Text(size.map { "\(got.formatted(.byteCount(style: .file))) of \($0.formatted(.byteCount(style: .file)))" }
+                         ?? "\(got.formatted(.byteCount(style: .file))) so far")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
-            Spacer()
-            if let size = r.size {
+            Spacer(minLength: 8)
+            if job == nil, let size {
                 Text(size.formatted(.byteCount(style: .file)))
                     .font(.callout.monospacedDigit())
                     .foregroundStyle(tooBig ? Color.red : Color.secondary)
                     .help(tooBig ? "More than the Spark has free" : "Every file in the repo")
             }
-            Button(have != nil && have?.partial == 0 ? "Downloaded" : have != nil ? "Resume" : "Download") {
-                Task { await state.hfDownload(r.id) }
+            if job != nil {
+                Button("Cancel") { Task { await state.hfCancel(r.id) } }
+            } else if let have, have.partial == 0, have.state != .downloading {
+                Label("On the Spark", systemImage: "checkmark.circle.fill")
+                    .font(.callout).foregroundStyle(.green)
+            } else {
+                Button(have != nil ? "Resume" : "Download") { Task { await state.hfDownload(r.id) } }
+                    .disabled(tooBig || state.hf?.version == nil || state.route == nil)
+                    .help(state.hf?.version == nil ? "Install the Hugging Face CLI first" : tooBig ? "More than the Spark has free" : "")
             }
-            .disabled((have != nil && have?.partial == 0) || busy || tooBig || state.hf?.version == nil || state.route == nil)
+            Link(destination: URL(string: "https://huggingface.co")!.appending(path: r.id)) {
+                Image(systemName: "arrow.up.right.square")
+            }
+            .foregroundStyle(Color.text3)
+            .help("Open on huggingface.co")
+            .accessibilityLabel("Open \(r.id) on huggingface.co")
         }
         .padding(.vertical, 2)
     }

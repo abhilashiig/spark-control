@@ -132,38 +132,57 @@ enum HF {
         /// gguf, mlx, transformers…
         var library: String?
         var gated: Bool
-        /// Every file in the repo, which is what Download fetches.
-        var size: Int64?
+        /// text-generation, image-text-to-text…
+        var task: String?
+        var updated: Date?
     }
 
-    static func searchURL(_ query: String) -> URL {
+    enum Sort: String, CaseIterable {
+        case trending = "trendingScore", downloads, likes, updated = "lastModified"
+        var label: String {
+            switch self {
+            case .trending: "Trending"
+            case .downloads: "Most Downloaded"
+            case .likes: "Most Liked"
+            case .updated: "Recently Updated"
+            }
+        }
+    }
+
+    /// What a page of results answers; an empty query browses every model.
+    struct Search: Hashable {
+        var query: String
+        var sort: Sort
+    }
+
+    static func searchURL(_ query: String, sort: Sort = .trending) -> URL {
         var c = URLComponents(string: "https://huggingface.co/api/models")!
-        c.queryItems = [URLQueryItem(name: "search", value: query), URLQueryItem(name: "sort", value: "downloads"),
-                        URLQueryItem(name: "direction", value: "-1"), URLQueryItem(name: "limit", value: "20")]
-            + ["downloads", "likes", "gated", "library_name"].map { URLQueryItem(name: "expand[]", value: $0) }
+        c.queryItems = [URLQueryItem(name: "search", value: query), URLQueryItem(name: "sort", value: sort.rawValue),
+                        URLQueryItem(name: "direction", value: "-1"), URLQueryItem(name: "limit", value: "30")]
+            + ["downloads", "likes", "gated", "library_name", "pipeline_tag", "lastModified"].map { URLQueryItem(name: "expand[]", value: $0) }
         return c.url!
     }
 
     /// `gated` is false, or "auto"/"manual" for repos whose terms must be accepted first.
     static func parseSearch(_ data: Data) -> [Result] {
-        ((try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []).compactMap { m in
+        let date = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+        return ((try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] ?? []).compactMap { m in
             guard let id = m["id"] as? String else { return nil }
             return Result(id: id, downloads: m["downloads"] as? Int ?? 0, likes: m["likes"] as? Int ?? 0,
-                          library: m["library_name"] as? String, gated: m["gated"] is String)
+                          library: m["library_name"] as? String, gated: m["gated"] is String,
+                          task: m["pipeline_tag"] as? String, updated: (m["lastModified"] as? String).flatMap { try? date.parse($0) })
         }
     }
 
-    /// The 20 most downloaded matches, each with its size, fetched side by side. nil if Hugging Face can't be read.
-    static func search(_ query: String) async -> [Result]? {
-        guard let (data, resp) = try? await URLSession.shared.data(from: searchURL(query)),
+    /// One page of matches, without sizes (see `size`). nil if Hugging Face can't be read.
+    static func search(_ query: String, sort: Sort) async -> [Result]? {
+        guard let (data, resp) = try? await URLSession.shared.data(from: searchURL(query, sort: sort)),
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        let found = parseSearch(data)
-        let sizes = await withTaskGroup(of: (String, Int64?).self) { group in
-            for r in found { group.addTask { (r.id, await TensorFold.downloadSize([TensorFold.Repo(id: r.id)])) } }
-            return await group.reduce(into: [String: Int64]()) { $0[$1.0] = $1.1 }
-        }
-        return found.map { var r = $0; r.size = sizes[r.id]; return r }
+        return parseSearch(data)
     }
+
+    /// Every file in the repo, which is what Download fetches.
+    static func size(_ repo: String) async -> Int64? { await TensorFold.downloadSize([TensorFold.Repo(id: repo)]) }
 
     static func key(_ repo: String) -> String { Jobs.key("hf", repo) }
 

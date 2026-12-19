@@ -91,8 +91,12 @@ final class AppState {
     var hf: HF.Status? { didSet { notifyJobs(from: oldValue?.downloads, to: hf?.downloads) } }
     var hfAccount: String?
     var hfResults: [HF.Result]?
-    var hfQuery = ""
+    /// The search hfResults answer.
+    var hfSearched: HF.Search?
     var hfSearching = false
+    var hfSearchFailed = false
+    /// Repo sizes, kept across searches.
+    var hfSizes: [String: Int64] = [:]
     var ollama: Ollama.Status? { didSet { notifyJobs(from: oldValue?.pulls, to: ollama?.pulls) } }
     var ollamaResults: [Ollama.Result]?
     /// What `ollamaResults` were searched for; empty for the most popular models.

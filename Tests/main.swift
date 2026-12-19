@@ -1360,7 +1360,10 @@ check(Ollama.pullScript("x:1b").contains("ollama pull '\\''x:1b'\\''"), "pull qu
 let hfFound = HF.parseSearch(Data(#"[{"id":"Qwen/Qwen3.8-27B","downloads":6547772,"likes":20065,"gated":false,"library_name":"transformers"},{"id":"meta-llama/Llama-4","downloads":5,"likes":1,"gated":"manual"},{"x":1}]"#.utf8))
 check(hfFound.count == 2 && hfFound[0].id == "Qwen/Qwen3.8-27B" && !hfFound[0].gated && hfFound[0].library == "transformers"
       && hfFound[1].gated && hfFound[1].library == nil, "hf search results parse; gated is false or a string")
-check(HF.searchURL("qwen 27b").absoluteString.contains("search=qwen%2027b&sort=downloads&direction=-1&limit=20"), "hf search asks for the most downloaded")
+check(HF.searchURL("qwen 27b", sort: .downloads).absoluteString.contains("search=qwen%2027b&sort=downloads&direction=-1&limit=30"), "hf search asks for the most downloaded")
+check(HF.searchURL("").absoluteString.contains("sort=trendingScore"), "hf browse defaults to trending")
+let hfDated = HF.parseSearch(Data(#"[{"id":"a/b","pipeline_tag":"text-generation","lastModified":"2026-12-08T06:25:25.000Z"}]"#.utf8))
+check(hfDated.first?.task == "text-generation" && hfDated.first?.updated == Date(timeIntervalSince1970: 1_796_711_125), "hf search parses task and update time")
 let jobHome = FileManager.default.temporaryDirectory.appending(path: "selfcheck-jobs-\(getpid())")
 let jobBin = jobHome.appending(path: ".local/bin")
 try! FileManager.default.createDirectory(at: jobBin, withIntermediateDirectories: true)

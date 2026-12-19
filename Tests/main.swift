@@ -1355,6 +1355,8 @@ check(ost.version == "0.40.11" && ost.pulls.count == 2 && ost.pulls[0].id == "us
       && ost.pulls[1].state == .failed && ost.pulls[1].percent == nil, "ollama status parses pulls")
 check(Ollama.key("user/model:7b") == "ollama-user~model:7b" && Ollama.parseStatus("").version == nil, "pull records name and no Ollama")
 check(Ollama.pullScript("x:1b").contains("ollama pull '\\''x:1b'\\''"), "pull quotes the model name")
+check(Ollama.deleteScript("hf.co/a/b:Q4_K_M").contains("ollama rm 'hf.co/a/b:Q4_K_M'; r=$?") && Ollama.deleteScript("x").hasSuffix("exit $r"),
+      "delete removes the model through a running server and keeps its exit code")
 
 // Hugging Face search and download, and the shared job records (fake Spark home with a stub hf)
 let hfFound = HF.parseSearch(Data(#"[{"id":"Qwen/Qwen3.8-27B","downloads":6547772,"likes":20065,"gated":false,"library_name":"transformers"},{"id":"meta-llama/Llama-4","downloads":5,"likes":1,"gated":"manual"},{"x":1}]"#.utf8))

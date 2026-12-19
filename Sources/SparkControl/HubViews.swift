@@ -171,6 +171,17 @@ extension AppState {
         await ollamaRefresh()
     }
 
+    /// Recipes that run this Ollama model.
+    func recipes(forOllama name: String) -> [Recipe] {
+        config.recipes.filter { !$0.upstreamModel.isEmpty && Transform.norm($0.upstreamModel) == Transform.norm(name) }
+    }
+
+    func ollamaDelete(_ name: String) async {
+        let res = await tfRun(Ollama.deleteScript(name), timeout: 120, interactive: true)
+        event(res?.code == 0 ? "Deleted \(name) from Ollama" : "Deleting \(name) failed: \(res?.output ?? "Spark unreachable")")
+        await discover()
+    }
+
     func ollamaDismiss(_ name: String) async {
         _ = await tfRun(Ollama.dismissScript(name), timeout: 30)
         await ollamaRefresh()
@@ -679,6 +690,7 @@ struct DiscoveredView: View {
     @State private var query = ""
     @AppStorage("ollamaFitsOnly") private var fitsOnly = true
     @State private var installError: String?
+    @State private var deleting: String?
 
     var body: some View {
         Form {
@@ -748,6 +760,14 @@ struct DiscoveredView: View {
                 if state.ollama?.pulls.contains(where: { $0.state == .running }) == true { await state.ollamaRefresh() }
             }
         }
+        .confirmationDialog("Delete \(deleting ?? "") from the Spark?",
+                            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
+                            presenting: deleting) { name in
+            Button("Delete", role: .destructive) { Task { await state.ollamaDelete(name) } }
+        } message: { name in
+            let models = state.recipes(forOllama: name).map(\.name)
+            Text("\(models.isEmpty ? "" : "\(models.joined(separator: ", ")) will need it pulled again. ")This can't be undone.")
+        }
         .sheet(isPresented: Binding(get: { installError != nil }, set: { if !$0 { installError = nil } })) {
             SudoPasswordSheet(title: "Install Ollama", button: "Install", target: state.sshTarget ?? "", error: installError) {
                 await state.ollamaInstall(password: $0)
@@ -800,6 +820,10 @@ struct DiscoveredView: View {
             } else {
                 Button("Set Up…") { selection = .model(state.addRecipe(fromOllama: name)) }
             }
+            let loaded = state.recipes(forOllama: name).contains { state.phase(for: $0) == .ready || state.phase(for: $0).busy }
+            Button("Delete…", role: .destructive) { deleting = name }
+                .disabled(loaded || state.route == nil)
+                .help(loaded ? "Stop the model first" : "Delete from the Spark")
         }
         .padding(.vertical, 2)
     }

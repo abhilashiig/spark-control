@@ -1195,7 +1195,7 @@ final class AppState {
     }
 
     func recipeID(forOllama name: String) -> UUID? {
-        config.recipes.first { !$0.upstreamModel.isEmpty && Transform.norm($0.upstreamModel) == Transform.norm(name) }?.id
+        recipes(forOllama: name).first?.id
     }
 
     // MARK: Recipes

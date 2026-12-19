@@ -447,20 +447,28 @@ enum Ollama {
 
     static func key(_ name: String) -> String { Jobs.key("ollama", name) }
 
-    /// Pulls detached from SSH, like every other download. `ollama pull` needs the server: if it isn't up, it's started
-    /// with `sudo -n` (a stock install keeps it running; a setup that starts it on demand allows that without a password)
-    /// and stopped again afterwards unless a model was loaded meanwhile. Run in an interactive shell, so an OLLAMA_HOST
-    /// set in ~/.bashrc points the client at the right port.
-    static func pullScript(_ name: String) -> String {
-        let job = """
+    /// Runs `cmd` with Ollama's server up, leaving its exit code in $r. If the server isn't up, it's started with
+    /// `sudo -n` (a stock install keeps it running; a setup that starts it on demand allows that without a password)
+    /// and stopped again afterwards unless a model was loaded meanwhile. Run it in an interactive shell, so an
+    /// OLLAMA_HOST set in ~/.bashrc points the client at the right port.
+    static func withServer(_ cmd: String) -> String {
+        """
         up() { ollama list >/dev/null 2>&1; }
         s=; if ! up; then sudo -n systemctl start ollama 2>/dev/null && s=1; for i in $(seq 30); do up && break; sleep 1; done; fi
         if ! up; then [ -n "$s" ] && sudo -n systemctl stop ollama; echo "✗ Ollama isn't running on the Spark and couldn't be started without a password. Start it (sudo systemctl start ollama), then retry."; exit 1; fi
-        ollama pull \(SSH.quote(name)); r=$?
+        \(cmd); r=$?
         [ -n "$s" ] && [ -z "$(ollama ps 2>/dev/null | tail -n +2)" ] && sudo -n systemctl stop ollama
-        [ $r = 0 ] && touch "$D/$K.ok"; exit $r
         """
-        return Jobs.launch(key(name), job)
+    }
+
+    /// Pulls detached from SSH, like every other download.
+    static func pullScript(_ name: String) -> String {
+        Jobs.launch(key(name), withServer("ollama pull \(SSH.quote(name))") + "\n[ $r = 0 ] && touch \"$D/$K.ok\"; exit $r")
+    }
+
+    /// Blobs another model shares stay; Ollama frees only what no other model uses.
+    static func deleteScript(_ name: String) -> String {
+        withServer("ollama rm \(SSH.quote(name))") + "\nexit $r"
     }
 
     /// The installed version, and each pull (see `Jobs.lines`).

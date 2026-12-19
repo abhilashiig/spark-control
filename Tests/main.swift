@@ -430,7 +430,7 @@ check(q36mlx.drafts == "MTP" && q27.drafts == "DFlash drafter" && TensorFold.mod
 let fnNvfp4 = TensorFold.model("qwen3.8-flash-next-nvfp4")!
 check(fnNvfp4.drafts == "MTP" && !fnNvfp4.yarn && fnNvfp4.downloads.map(\.spec) == ["nvidia/Qwen3.8-Flash-Next-NVFP4@fc694b54fb0174e0913e6adf86691ef85a4ead47"],
       "Flash Next NVFP4 with MTP and the pinned revision")
-for (tf, v) in [("qwen4-35b-a3b-fp8", "qwen4-35b-a3b"), ("qwen4-35b-a3b-nvfp4", "qwen4-35b-a3b-nvfp4")] {
+for (tf, v) in [("qwen4-35b-a3b-nvfp4", "qwen4-35b-a3b-nvfp4")] {
     let m = TensorFold.model(tf)!
     check(m.downloads == [VLLM.model(v)!.repo] && m.drafts == "MTP" && TensorFold.startCommand(m, binary: "tf", port: 9).contains(" --vision "),
           "TensorFold's \(tf) pins the vLLM entry's files, so a Spark that has them downloads nothing")

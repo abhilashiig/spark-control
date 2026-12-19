@@ -149,16 +149,10 @@ enum TensorFold {
               repo: Repo(id: "TensorFold/Qwen4-35B-A3B-TFQ-Ultra-4.50bpw", revision: "76b5c11840f0abd833ff81c7cdd431837a848249"),
               note: "TensorFold's near-lossless TFQ pack: 4.5-bit experts, everything else BF16. About 63 GiB, most of it the n-gram table.",
               window: 1_048_576, startWindow: 262_144),
-        // Qwen's official Block-FP8 checkpoint, which TensorFold's CUDA engine serves since 1.4.2 (#7335), with --vision on
-        // the Flash Next CUDA path since 1.4.1 (#6590) and the MTP head drafting by default. Pinned to the vLLM entry's
-        // revision, so a Spark that has it for vLLM downloads nothing, and Delete keeps the folder (it was there first).
-        Model(id: "qwen4-35b-a3b-fp8", name: "Qwen4 35B-A3B FP8",
-              repo: Repo(id: "Qwen/Qwen4-35B-A3B-FP8", revision: "aeea6b313e3ce2b4df043194bcb0aa3a5a25ec9c"),
-              flags: ["--vision"],
-              note: "Qwen's official FP8 with images and MTP drafts, the same files vLLM's Qwen4 35B-A3B uses.",
-              window: 1_048_576, startWindow: 262_144, mtp: true),
         // RadixArk's ModelOpt MIXED_PRECISION (NVFP4 routed experts, FP8 N-gram table, BF16 attention, vision and MTP),
-        // also served on CUDA since 1.4.2 (#7335). Pinned to the vLLM entry's revision, like the FP8 one above.
+        // served on CUDA since 1.4.2 (#7335), with --vision on the Flash Next CUDA path since 1.4.1 (#6590) and the MTP
+        // head drafting by default. Pinned to the vLLM entry's revision, so a Spark that has it for vLLM downloads nothing, and
+        // Delete keeps the folder (it was there first). Qwen's FP8 checkpoint is left out: TensorFold can't read its tokenizer.
         Model(id: "qwen4-35b-a3b-nvfp4", name: "Qwen4 35B-A3B NVFP4",
               repo: Repo(id: "RadixArk/Qwen4-35B-A3B-NVFP4", revision: "b5e5f103d0413640b83981af5b9cb932fd0e6d53"),
               flags: ["--vision"],

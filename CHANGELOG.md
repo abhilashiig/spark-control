@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Removed
+- Qwen4 35B-A3B FP8 from the TensorFold list: TensorFold can't read its tokenizer. It's still available under vLLM.
+
 ## [1.18.4] - 2026-12-19
 
 ### Added

@@ -174,7 +174,7 @@ final class AppState {
     init() {
         let original = Store.loadConfig()
         var loaded = original
-        loaded.recipes = loaded.recipes.map { $0.migrated(defaultPort: loaded.device?.backendPort ?? 18300) }
+        loaded.recipes = loaded.recipes.map { $0.migrated(defaultPort: loaded.device?.backendPort ?? 18300) }.withUniqueAPIs
         config = loaded
         if loaded != original { Store.save(loaded) }
         requests = Store.loadRequests()
@@ -443,7 +443,7 @@ final class AppState {
         let profiles = shared.mergedProfiles(into: config.profiles, local: modelsUpdated)
         let port = config.device?.backendPort ?? 18300
         applyingShared = true
-        config.recipes = merged.map { $0.migrated(defaultPort: port) }
+        config.recipes = merged.map { $0.migrated(defaultPort: port) }.withUniqueAPIs
         if let profiles { config.profiles = profiles }
         if let s = shared.autoSwap { config.gateway.autoSwap = s }
         applyingShared = false
@@ -738,7 +738,7 @@ final class AppState {
                 r.upstreamModel = s
                 event("Backend model ID set to \(s), the name its start command serves")
             }
-            r.freezeAPI()
+            r.freezeAPI(among: config.recipes)
             if config.recipes[i] != r { config.recipes[i] = r }
         }
         guard let target = sshTarget, let base = backendBase(for: r) else {
@@ -1220,6 +1220,7 @@ final class AppState {
         var r = Recipe(name: short, startCommand: "", stopCommand: "", upstreamModel: name, enabled: false)
         r.port = Ollama.defaultPort
         (r.startCommand, r.stopCommand) = Ollama.commands(name, embedding: r.isEmbedding)
+        r.freezeAPI(among: config.recipes)
         config.recipes.append(r)
         return r.id
     }

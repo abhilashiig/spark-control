@@ -128,10 +128,12 @@ extension AppState {
         var r = Recipe(name: name + " " + quant.tag, startCommand: "", stopCommand: "")
         // The same quant may already run under Ollama with this name.
         if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " llama.cpp" }
-        r.freezeAPI()
-        r.upstreamModel = r.apiID
         let port = freePort(from: config.device?.backendPort ?? 18300)
         r.port = port
+        // The served alias is the API name, fixed before the start command that carries it.
+        r.startCommand = "-"
+        r.freezeAPI(among: config.recipes)
+        r.upstreamModel = r.apiID
         r.startCommand = LlamaCpp.startCommand(repo: repo, model: quant.files[0], projector: projector?.path, alias: r.apiID, port: port)
         r.stopCommand = LlamaCpp.stopCommand(port: port)
         // An estimate; marked measured so the first start replaces it with what it really takes.

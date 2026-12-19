@@ -382,7 +382,7 @@ extension AppState {
         r.timeout = 2400
         r.vllm = m.id
         r.mode = m.modes.isEmpty ? nil : .yap
-        r.freezeAPI()
+        r.freezeAPI(among: config.recipes)
         r.backendKey = key
         config.recipes.append(r)
         return r.id
@@ -398,7 +398,7 @@ extension AppState {
         r.port = port
         r.timeout = 1800
         r.tensorfold = m.id
-        r.freezeAPI()
+        r.freezeAPI(among: config.recipes)
         r.backendKey = key
         config.recipes.append(r)
         return r.id

@@ -1377,6 +1377,15 @@ check(quants.first { $0.tag == "BF16" }.map { $0.files == ["BF16/M-BF16-00001-of
 check(HF.projector(ggufFiles)?.path == "mmproj-M-F16.gguf"
       && HF.projector([HF.File(path: "mmproj-BF16.gguf", size: 1), HF.File(path: "mmproj-F16.gguf", size: 1), HF.File(path: "mmproj-F32.gguf", size: 2)])?.path == "mmproj-F16.gguf",
       "the F16 vision projector is picked")
+var dupA = Recipe(name: "Muse Q4", startCommand: "x", stopCommand: ""), dupB = Recipe(name: "Muse Q4", startCommand: "y", stopCommand: "")
+dupA.freezeAPI(among: [])
+dupB.freezeAPI(among: [dupA, dupB])
+var dupC = Recipe(name: "Muse Q4", startCommand: "z", stopCommand: "")
+dupC.freezeAPI(among: [dupA, dupB])
+check(dupA.api == "muse-q4" && dupB.api == "muse-q4-2" && dupC.api == "muse-q4-3", "a model never gets an API name another model has")
+var dupOld = Recipe(name: "Muse Q4", startCommand: "y", stopCommand: ""); dupOld.api = "muse-q4"
+let deduped = [dupA, dupOld, Recipe(name: "Other", startCommand: "o", stopCommand: "")].withUniqueAPIs
+check(deduped.map(\.apiID) == ["muse-q4", "muse-q4-2", "other"], "saved models that share an API name are told apart on load")
 let lc = LlamaCpp.startCommand(repo: "Org/M-GGUF", model: "BF16/M-BF16-00001-of-00002.gguf", projector: "mmproj-M-F16.gguf", alias: "m-bf16", port: 18301)
 check(lc.contains(#"/models--Org--M-GGUF"; S="$H/snapshots/$(cat "$H/refs/main")"; exec "$HOME/.local/share/spark-control/llama.cpp/llama-server" -m "$S/"'BF16/M-BF16-00001-of-00002.gguf' --mmproj "$S/"'mmproj-M-F16.gguf' --alias 'm-bf16' --host 0.0.0.0 --port 18301"#)
       && lc.contains(" --jinja") && !LlamaCpp.startCommand(repo: "a/b", model: "x.gguf", projector: nil, alias: "x", port: 1).contains("--mmproj"),

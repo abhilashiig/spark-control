@@ -12,6 +12,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - Hugging Face Discover: a GGUF repo's Download… lists its quants and downloads only the one you pick, with its vision projector, into the Hugging Face cache. Quants split into parts work too. Set Up… then adds it as a llama.cpp model with a memory estimate, which its first start replaces with a measurement. Downloaded GGUF repos offer Set Up… under On the Spark as well. The Hugging Face page no longer pulls into Ollama.
 
 ### Fixed
+- Two models could end up with the same API name, for example after renaming one before its first start, and chats and requests then went to the other one. API names now never repeat; a model that already shares one gets -2 added when the app starts.
 - A model Ollama fails to load now shows Ollama's reason in Logs, not just "error: 500". Applies to Ollama models set up from now on.
 
 ## [1.19.0] - 2026-12-19

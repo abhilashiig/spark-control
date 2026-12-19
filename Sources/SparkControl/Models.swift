@@ -118,7 +118,14 @@ struct Recipe: Codable, Identifiable, Hashable {
     }
 
     /// Fixes the API model name to what it is now.
-    mutating func freezeAPI() { if api == nil, !isBlank { api = apiID } }
+    /// Unique among `others` (-2, -3… if taken): requests go to the first model with a name, so two must never share one.
+    mutating func freezeAPI(among others: [Recipe] = []) {
+        guard api == nil, !isBlank else { return }
+        let taken = Set(others.filter { $0.id != id }.map(\.apiID))
+        var n = 1, candidate = apiID
+        while taken.contains(candidate) { n += 1; candidate = "\(apiID)-\(n)" }
+        api = candidate
+    }
 
     var ids: String { (name + " " + upstreamModel).lowercased() }
 
@@ -268,6 +275,17 @@ extension Recipe {
 }
 
 extension Array where Element == Recipe {
+    /// Gives a model whose API name an earlier one already has the next free one (-2, -3…). Models set up before
+    /// names were kept unique could share one, and requests then went to whichever came first.
+    var withUniqueAPIs: [Recipe] {
+        var seen: [Recipe] = []
+        for var r in self {
+            if seen.contains(where: { $0.apiID == r.apiID }) { r.api = nil; r.freezeAPI(among: seen) }
+            seen.append(r)
+        }
+        return seen
+    }
+
     /// The model a request names, by model ID only: names and backend IDs are Spark Control's own, and a backend ID
     /// two models share would send requests to the wrong one.
     func serving(_ model: String) -> Recipe? { first { $0.apiID == model.lowercased() } }

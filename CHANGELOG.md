@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.21.1] - 2026-12-20
+
 ### Fixed
 - DGPP's Install no longer fails on "missing libraries": it first installs the FFmpeg 6 libraries DGPP needs from Ubuntu's packages, asking once for the Spark password.
 - A DGPP model's memory comes from DGPP's own memory plan when it's added, not from its download size: Qwen3.8 Flash-Next needs about 101 GB, not 173 GB, because its 54 GB n-gram table is read from disk. Its context window is filled in from the same check.

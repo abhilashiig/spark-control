@@ -158,10 +158,6 @@ let reObj = (try! JSONSerialization.jsonObject(with: Transform.serialize(floats)
 let re = String(decoding: Transform.serialize(floats)!, as: UTF8.self)
 check(re.contains("0.7") && !re.contains("0.69") && reObj["top_p"] as? Double == 0.95, "floats round-trip, got \(re)")
 
-// Ollama names
-check(Transform.ollamaName(manifestPath: "/home/abhi/.ollama/models/manifests/registry.ollama.ai/library/qwen35-abl/latest") == "qwen35-abl:latest", "library name")
-check(Transform.ollamaName(manifestPath: "/x/manifests/hf.co/mradermacher/Laguna-S-2.1-Uncensored-i1-GGUF/i1-Q4_K_M")
-      == "hf.co/mradermacher/Laguna-S-2.1-Uncensored-i1-GGUF:i1-Q4_K_M", "hf name")
 check(Transform.norm("qwen35-abl:latest") == "qwen35-abl", ":latest normalized")
 
 // Routes
@@ -169,10 +165,7 @@ let d = Device(baseHost: "spark-1a2b.local")
 check(d.host(.tailscale) == "spark-1a2b", "tailscale never has .local")
 check(d.host(.local) == "spark-1a2b.local", "local adds .local")
 check(Probe.isTailscale("100.101.12.3") && !Probe.isTailscale("192.168.1.20"), "tailscale IP range")
-let idleOllama = Probe.Backend(loaded: [], listed: ["laguna", "qwen35-abl"])
-check(!idleOllama.serves("laguna") && !idleOllama.serves(""), "an idle Ollama serves none of its pulled models")
-check(Probe.Backend(loaded: ["qwen35-abl"], listed: ["laguna", "qwen35-abl"]).serves("qwen35-abl:latest"), "Ollama serves what it has loaded")
-check(Probe.Backend(loaded: nil, listed: ["qwen3.8-27b"]).serves("qwen3.8-27b"), "other servers serve what they list")
+check(Probe.Backend(listed: ["qwen3.8-27b"]).serves("qwen3.8-27b") && !Probe.Backend(listed: ["x"]).serves("qwen3.8-27b"), "servers serve what they list")
 
 // First-token detection for TTFT: role-only and empty chunks don't count
 func sse(_ json: String) -> Data { Data(("data: " + json + "\n").utf8) }
@@ -207,7 +200,7 @@ check(anthMerged.prompt == 120 && anthMerged.cached == 80 && anthMerged.completi
 let respUsage = Transform.usage(["type": "response.completed", "response": ["usage": ["input_tokens": 30, "output_tokens": 12, "input_tokens_details": ["cached_tokens": 10]]]])
 check(respUsage?.prompt == 30 && respUsage?.completion == 12 && respUsage?.cached == 10, "Responses API nested usage parsed")
 
-// Engine-native timing metrics (vLLM, Ollama/llama.cpp, SGLang, Ollama native ns)
+// Engine-native timing metrics (vLLM, llama.cpp, SGLang)
 let vllmSSE = sse(#"{"choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":101,"prompt_tokens_details":{"cached_tokens":200}},"metrics":{"time_to_first_token_ms":200.0,"generation_time_ms":2000.0,"queue_time_ms":15.0,"mean_itl_ms":20.0,"tokens_per_second":45.9}}"#)
 let (vllmOut, vllmU, vllmM) = Transform.inspectSSE(vllmSSE, recipe: recipe, inject: true)
 check(vllmU?.prompt == 1000 && vllmU?.cached == 200 && vllmU?.completion == 101
@@ -219,12 +212,12 @@ check(vllmRes.source == .engine && vllmRes.ttft == 0.2 && vllmRes.decodeTime == 
       && abs((vllmRes.prefillTPS ?? 0) - 4000) < 1e-6 && abs((vllmRes.decodeTPS ?? 0) - 50) < 1e-6,
       "vLLM engine timings take precedence over gateway timings and ignore e2e tokens_per_second")
 
-let ollamaJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":500,"completion_tokens":50},"timings":{"prompt_n":100,"prompt_ms":50.0,"prompt_per_second":2000.0,"predicted_n":50,"predicted_ms":500.0,"predicted_per_second":100.0,"cache_n":400}}"#.utf8)
-let (_, ollamaU, ollamaM) = Transform.processResponse(ollamaJSON, recipe: recipe, inject: false)
-let ollamaRes = Speed.resolve(usage: ollamaU, engine: ollamaM, gatewayTTFT: nil, gatewayDecodeTime: nil, tokenChunks: 0)
-check(ollamaU?.cached == 400 && ollamaRes.source == .engine && ollamaRes.ttft == 0.05 && ollamaRes.decodeTime == 0.5
-      && ollamaRes.prefillTPS == 2000 && ollamaRes.decodeTPS == 100,
-      "Ollama/llama.cpp timings work even on non-streaming responses and supply cached tokens + exact engine speeds")
+let llamaJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":500,"completion_tokens":50},"timings":{"prompt_n":100,"prompt_ms":50.0,"prompt_per_second":2000.0,"predicted_n":50,"predicted_ms":500.0,"predicted_per_second":100.0,"cache_n":400}}"#.utf8)
+let (_, llamaU, llamaM) = Transform.processResponse(llamaJSON, recipe: recipe, inject: false)
+let llamaRes = Speed.resolve(usage: llamaU, engine: llamaM, gatewayTTFT: nil, gatewayDecodeTime: nil, tokenChunks: 0)
+check(llamaU?.cached == 400 && llamaRes.source == .engine && llamaRes.ttft == 0.05 && llamaRes.decodeTime == 0.5
+      && llamaRes.prefillTPS == 2000 && llamaRes.decodeTPS == 100,
+      "llama.cpp timings work even on non-streaming responses and supply cached tokens + exact engine speeds")
 
 let sgJSON = Data(#"{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":200,"completion_tokens":21},"meta_info":{"queue_time":0.05,"prefill_latency":0.1,"e2e_latency":0.55,"cached_tokens":100}}"#.utf8)
 let (_, sgU, sgM) = Transform.processResponse(sgJSON, recipe: recipe, inject: false)
@@ -815,7 +808,7 @@ switched.tensorfold = "m"
 var vlServed = Recipe(name: "V", startCommand: "exec docker run --rm --name spark-vllm-m img org/M --served-model-name m --api-key k", stopCommand: "x", upstreamModel: "old")
 vlServed.vllm = "m"
 check(switched.migrated(defaultPort: 18300).upstreamModel == "m-tensorfold" && vlServed.servedName == "m"
-      && Recipe(name: "P", startCommand: "ollama run --name x", stopCommand: "").servedName == nil,
+      && Recipe(name: "P", startCommand: "some-server run --name x", stopCommand: "").servedName == nil,
       "the backend model ID follows the name the start command serves")
 var renamed = Recipe(name: "Qwen3.8 27B (TensorFold)", startCommand: "x", stopCommand: "").migrated(defaultPort: 18300)
 renamed.name = "Qwen Uncensored"
@@ -917,15 +910,6 @@ check(ix["enabled"] as? Bool == true && ix["provider"] as? String == "openai-com
 check(Recipe(name: "qwen3-embedding", startCommand: "x", stopCommand: "").isEmbedding
       && Recipe(name: "nomic-embed-text", startCommand: "x", stopCommand: "").isEmbedding && !vl.isEmbedding,
       "embedding models are told apart from chat models")
-let oe = Ollama.commands("qwen3-embedding:0.6b", embedding: true), oc = Ollama.commands("qwen3:8b", embedding: false)
-check(oe.start.hasSuffix(#"/api/embed -d '{"model":"qwen3-embedding:0.6b","input":"x","keep_alive":-1}') || { echo "$o"; exit 22; }"#)
-      && oe.stop.hasSuffix(#""keep_alive":0}') || { echo "$o"; exit 22; }"#)
-      && oc.start.contains(#"curl -sS --fail-with-body http://localhost:11434/api/generate -d '{"model":"qwen3:8b","keep_alive":-1}')"#)
-      && oc.start.hasPrefix("curl -sf http://localhost:11434/api/version >/dev/null || sudo -n systemctl start ollama;"),
-      "Ollama models load and unload through its API, with Ollama's error in the log: embedding models through /api/embed")
-check(Ollama.commands(#"a"b\c/d"#, embedding: false).stop.contains(#"{"model":"a\"b\\c/d","keep_alive":0}"#),
-      "Ollama: model names are JSON-escaped in the request body")
-
 let piOut = try! ClientTool.pi.apply(to: #"{"providers": {"homelab": {"baseUrl": "http://x"}}}"#, models: [vl], gateway: gw)
 let pp = (try! JSONSerialization.jsonObject(with: Data(piOut.utf8)) as! [String: Any])["providers"] as! [String: Any]
 let pm = ((pp["spark-control"] as! [String: Any])["models"] as! [[String: Any]])[0]
@@ -1065,12 +1049,11 @@ for (name, s) in [("wifi list", WiFi.listScript), ("wifi switch", WiFi.switchScr
     check(code == 0, "\(name) script parses: \(out)")
 }
 
-// Hugging Face cache and Ollama
+// Hugging Face cache
 let hfStatus0 = HF.Repo(type: "model", repo: "a/b", bytes: 0, partial: 0, state: .idle, user: "")
 for (name, s) in [("hf status", HF.statusScript), ("hf delete", HF.deleteScript(HF.Repo(type: "model", repo: "a/b", bytes: 0, partial: 0, state: .idle, user: ""), records: ["x"])),
                   ("hf install", HF.installScript), ("hf clean", HF.cleanScript(hfStatus0)), ("hf login", HF.loginScript), ("hf logout", HF.logoutScript), ("hf whoami", HF.whoamiScript),
-                  ("ollama status", Ollama.statusScript), ("ollama pull", Ollama.pullScript("library/x:1b")), ("ollama dismiss", Ollama.dismissScript("x:1b")),
-                  ("ollama install", Ollama.installCommand), ("vllm delete", VLLM.deleteScript(VLLM.catalog[0]))] {
+                  ("vllm delete", VLLM.deleteScript(VLLM.catalog[0]))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
@@ -1330,34 +1313,8 @@ for badPath in [[".."], ["spark1", "../.."], ["spark1", "huggingface-hub", "esca
 
 try? FileManager.default.removeItem(at: bkHome)
 
-let searchHTML = """
-<li><a href="/library/qwen3.8" class="group grid"><div><h2 title="qwen3.8"><span>qwen3.8</span></h2></div>
-<p class="mt-1 line-clamp-2 text-[15px]">Qwen3.8 &amp; friends.</p></a></li>
-<li><a href="/library/llama3.2" class="group grid"><div><h2 title="llama3.2"><span>llama3.2</span></h2></div>
-<p class="mt-1 line-clamp-2 text-[15px]">Small.</p></a></li>
-"""
-let found = Ollama.parseSearch(searchHTML)
-check(found.map(\.name) == ["qwen3.8", "llama3.2"] && found[0].summary == "Qwen3.8 & friends.", "search results parse")
-let tagsHTML = """
-<a href="/library/qwen3.8:latest" class="md:hidden flex"><span class="font-mono">e118e4d12a70</span> • 18GB • 256K context window •</a>
-<div><a href="/library/qwen3.8:latest" class="group-hover:underline">qwen3.8:latest</a><p>18GB</p></div>
-<a href="/library/qwen3.8:480b-cloud" class="md:hidden flex"><span>abc</span> • 256K context window •</a>
-<a href="/library/qwen3.8:27b-bf16" class="md:hidden flex"><span class="font-mono">22130167c4c2</span> • 56GB • 256K context window •</a>
-<a href="/library/qwen3.8:1b" class="md:hidden flex"><span class="font-mono">22130167c4c3</span> • 815MB • 32K context window •</a>
-"""
-let tags = Ollama.parseTags(tagsHTML)
-check(tags == [Ollama.Tag(name: "qwen3.8:latest", bytes: 18_000_000_000), Ollama.Tag(name: "qwen3.8:27b-bf16", bytes: 56_000_000_000),
-               Ollama.Tag(name: "qwen3.8:1b", bytes: 815_000_000)], "tags parse with sizes; cloud tags skipped; no size borrowed from the next tag")
-check(Ollama.fits(105_000_000_000, memory: 130_594_021_376, reserve: 12_000_000_000)
-      && !Ollama.fits(120_000_000_000, memory: 130_594_021_376, reserve: 12_000_000_000), "fits leaves the system reserve")
-check(Ollama.searchURL("qwen coder").absoluteString == "https://ollama.com/search?q=qwen%20coder&c=local", "search asks for local models")
-let ost = Ollama.parseStatus("OLLAMA|0.40.11\nJOB|ollama|user~model:7b|running|pulling 6e4c38e1172f:  45% ▕██▏ 2.1 GB/4.7 GB\nJOB|ollama|x:1b|failed|Error: pull model manifest: file does not exist\nJOB|hf|a~b|failed|x\n")
-check(ost.version == "0.40.11" && ost.pulls.count == 2 && ost.pulls[0].id == "user/model:7b" && ost.pulls[0].percent == 0.45
-      && ost.pulls[1].state == .failed && ost.pulls[1].percent == nil, "ollama status parses pulls")
-check(Ollama.key("user/model:7b") == "ollama-user~model:7b" && Ollama.parseStatus("").version == nil, "pull records name and no Ollama")
-check(Ollama.pullScript("x:1b").contains("ollama pull '\\''x:1b'\\''"), "pull quotes the model name")
-check(Ollama.deleteScript("hf.co/a/b:Q4_K_M").contains("ollama rm 'hf.co/a/b:Q4_K_M'; r=$?") && Ollama.deleteScript("x").hasSuffix("exit $r"),
-      "delete removes the model through a running server and keeps its exit code")
+check(HF.fits(105_000_000_000, memory: 130_594_021_376, reserve: 12_000_000_000)
+      && !HF.fits(120_000_000_000, memory: 130_594_021_376, reserve: 12_000_000_000), "fits leaves the system reserve")
 
 // Hugging Face search and download, and the shared job records (fake Spark home with a stub hf)
 let hfFound = HF.parseSearch(Data(#"[{"id":"Qwen/Qwen3.8-27B","downloads":6547772,"likes":20065,"gated":false,"library_name":"transformers"},{"id":"meta-llama/Llama-4","downloads":5,"likes":1,"gated":"manual"},{"x":1}]"#.utf8))

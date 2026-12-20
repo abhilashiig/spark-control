@@ -5,7 +5,7 @@
 **Recommendation:** add Unsloth (github.com/unslothai/unsloth) for fine-tuning only, not as another inference engine.
 
 - Its inference side (Studio chat, OpenAI API, `unsloth start` for coding tools, MoE offload) overlaps what Spark Control
-  already does with vLLM/TensorFold/Ollama, chat, the gateway and Kilo Code/Pi/Hermes setup. A 5th engine adds little.
+  already does with vLLM/TensorFold/llama.cpp, chat, the gateway and Kilo Code/Pi/Hermes setup. A 5th engine adds little.
 - The real gap is training: LoRA/QLoRA/full FT, GRPO/DPO, Data Recipes (datasets from PDF/CSV/DOCX), export to
   GGUF/NVFP4/FP8. 128 GB unified memory makes the Spark a good fine-tuning box; Unsloth has a DGX Spark guide.
 
@@ -22,7 +22,7 @@ so training → ▶︎ happens without leaving the app.
   starting Studio stops nothing either. A run can still OOM if a model starts mid-run.
 - The installer takes the newest `unsloth` on PyPI (at least the pinned floor), so the version isn't exact.
 - Studio is AGPL-3.0 (Core is Apache-2.0). We only install it on the user's Spark, never bundle it, so that's fine.
-- Unsloth's HF quants (hf.co/unsloth/...) likely already work through HF search, Ollama and vLLM; no integration needed.
+- Unsloth's HF quants (hf.co/unsloth/...) likely already work through HF search, llama.cpp and vLLM; no integration needed.
 
 **Gating question:** do we (or the people we hand the app to) actually fine-tune? If not, YAGNI.
 

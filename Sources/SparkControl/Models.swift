@@ -926,7 +926,7 @@ extension Duration {
     var seconds: Double { Double(components.seconds) + Double(components.attoseconds) * 1e-18 }
 }
 
-/// Speeds prefer engine-reported timings (`vLLM metrics`, `Ollama/llama.cpp timings`, `SGLang meta_info`)
+/// Speeds prefer engine-reported timings (`vLLM metrics`, `llama.cpp timings`, `SGLang meta_info`)
 /// and fall back to gateway-measured streaming timings when the backend reports none.
 enum Speed {
     /// Minimum gateway-measured decode window (seconds). Shorter windows across LAN/Tailscale SSE chunks are

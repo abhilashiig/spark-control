@@ -71,8 +71,6 @@ final class AppState {
     var requests: [RequestEntry] = []
     /// Bumped when a request finishes; the Usage page reloads its records from the database on it.
     var requestVersion = 0
-    var discovered: [String]?
-    var discovering = false
     var tf = TensorFold.Status() { didSet { notifyCatalog(from: oldValue) } }
     /// Set while the TensorFold engine is being installed or removed; its output goes here too.
     /// Every such job ends by logging its outcome, which is what the notification says.
@@ -101,11 +99,6 @@ final class AppState {
     var hfLocal: [String: Set<String>] = [:]
     /// What a download that fetches only some files will total, for its progress.
     var hfExpected: [String: Int64] = [:]
-    var ollama: Ollama.Status? { didSet { notifyJobs(from: oldValue?.pulls, to: ollama?.pulls) } }
-    var ollamaResults: [Ollama.Result]?
-    /// What `ollamaResults` were searched for; empty for the most popular models.
-    var ollamaQuery = ""
-    var ollamaSearching = false
     /// USB drives on the Spark, the folders to back up and the backups on the drives, once read.
     var backup: Backup.Status? { didSet { notifyBackup(from: oldValue) } }
     var comfyBusy = false
@@ -219,7 +212,6 @@ final class AppState {
                 if Date().timeIntervalSince(spark.last?.date ?? .distantPast) > 10 { await sampleSpark() }
                 // Follow downloads while their pages are closed too, so finishing ones can notify.
                 if hf?.downloads.contains(where: { $0.state == .running }) == true { await hfRefresh() }
-                if ollama?.pulls.contains(where: { $0.state == .running }) == true { await ollamaRefresh() }
                 if tf.models.values.contains(where: { $0.download == .running }) { await tfRefresh() }
                 // Back off while the Spark is away; a network change on this Mac still checks at once (networkChanged).
                 wait = offline ? min(wait * 2, 60) : 15
@@ -288,18 +280,7 @@ final class AppState {
 
     var toolModels: [Recipe] { config.recipes.filter { $0.enabled && !$0.isBlank && !$0.isEmbedding }.favoritesFirst }
 
-    /// A model that makes embeddings: added here (`recipe`), or pulled with Ollama but not added yet.
-    struct Embedder: Identifiable, Hashable {
-        var id: String
-        var name: String
-        var recipe: Recipe?
-    }
-
-    var embedders: [Embedder] {
-        config.recipes.filter { !$0.isBlank && $0.isEmbedding }.map { Embedder(id: $0.id.uuidString, name: $0.name, recipe: $0) }
-            + (discovered ?? []).filter { $0.lowercased().contains("embed") && recipeID(forOllama: $0) == nil }
-                .map { Embedder(id: "ollama:" + $0, name: $0, recipe: nil) }
-    }
+    var embedders: [Recipe] { config.recipes.filter { !$0.isBlank && $0.isEmbedding } }
     var toolGateway: ClientTool.Gateway {
         // Most clients refuse an empty key, so give them a harmless one when none is set.
         .init(baseURL: apiBaseURL, apiKey: config.gateway.apiKey.isEmpty ? "sk-local" : config.gateway.apiKey)
@@ -316,11 +297,10 @@ final class AppState {
         toolsChanged = Date()
     }
 
-    /// Adds the model if it was only pulled and turns it on, sends one embedding through the gateway, starting the
-    /// model if it must, to learn its vector size (and that it works), then points Kilo's codebase indexing at it.
-    func setUpKiloIndexing(_ e: Embedder) async {
-        let id = e.recipe?.id ?? addRecipe(fromOllama: e.name)
-        guard let i = config.recipes.firstIndex(where: { $0.id == id }) else { return }
+    /// Turns the model on, sends one embedding through the gateway, starting the model if it must, to learn its
+    /// vector size (and that it works), then points Kilo's codebase indexing at it.
+    func setUpKiloIndexing(_ e: Recipe) async {
+        guard let i = config.recipes.firstIndex(where: { $0.id == e.id }) else { return }
         config.recipes[i].enabled = true
         let r = config.recipes[i]
         indexingBusy = true
@@ -551,8 +531,8 @@ final class AppState {
                     lastUsed[match.id] = lastUsed[match.id] ?? Date()
                     if activeID == nil { activeID = match.id }
                 }
-            } else if p == device.backendPort, info.loaded?.isEmpty != true {
-                foundExternal = info.loaded?.first ?? info.listed.first ?? "unknown"
+            } else if p == device.backendPort {
+                foundExternal = info.listed.first ?? "unknown"
             }
         }
         external = foundExternal
@@ -712,7 +692,7 @@ final class AppState {
         try? await Task.sleep(for: .seconds(3))
         await sampleSpark()
         guard let after = spark.last?.memAvailable, before - after > 1_000_000_000 else { return }
-        // ponytail: one reading after start; models that load lazily (Ollama) or grow later read low.
+        // ponytail: one reading after start; models that load lazily or grow later read low.
         let gb = (Double(before - after) / 1e9 + 2).rounded(.up)
         config.recipes[i].memoryGB = gb
         config.recipes[i].memoryMeasured = true
@@ -795,7 +775,7 @@ final class AppState {
 
     /// Fills in a recipe's backend model ID the first time we see it serving.
     private func learnModelID(_ r: Recipe, _ info: Probe.Backend) {
-        guard r.upstreamModel.isEmpty, let id = info.loaded?.first ?? info.listed.first,
+        guard r.upstreamModel.isEmpty, let id = info.listed.first,
               let i = config.recipes.firstIndex(where: { $0.id == r.id }) else { return }
         config.recipes[i].upstreamModel = id
         event("Detected backend model ID: \(id)")
@@ -1183,44 +1163,10 @@ final class AppState {
         }
     }
 
-    // MARK: Ollama
-
-    func discover() async {
-        guard let target = sshTarget else { return }
-        discovering = true
-        defer { discovering = false }
-        let script = #"for d in "${OLLAMA_MODELS:-$HOME/.ollama/models}" /usr/share/ollama/.ollama/models; do find "$d/manifests" -mindepth 4 -maxdepth 4 -type f 2>/dev/null; done"#
-        let res = await SSH.run(target, SSH.interactive(script), timeout: 30)
-        guard res.code == 0 else {
-            event("Ollama scan failed: \(res.output.trimmingCharacters(in: .whitespacesAndNewlines))")
-            return
-        }
-        discovered = Set(res.output.split(separator: "\n").compactMap { Transform.ollamaName(manifestPath: String($0)) }).sorted()
-    }
-
-    func recipeID(forOllama name: String) -> UUID? {
-        recipes(forOllama: name).first?.id
-    }
-
     // MARK: Recipes
 
     func addRecipe() -> UUID {
         let r = Recipe(name: "New Model", startCommand: "", stopCommand: "", enabled: false)
-        config.recipes.append(r)
-        return r.id
-    }
-
-    func addRecipe(fromOllama name: String) -> UUID {
-        var short = name.split(separator: "/").last.map { String($0.split(separator: ":")[0]) } ?? name
-        // hf.co/Org/Model-GGUF:Q8_0 → "Model Q8_0", so two quants of one repo don't share a name.
-        if name.hasPrefix("hf.co/"), let tag = name.split(separator: ":").last {
-            if short.lowercased().hasSuffix("-gguf") { short.removeLast(5) }
-            short += " \(tag)"
-        }
-        var r = Recipe(name: short, startCommand: "", stopCommand: "", upstreamModel: name, enabled: false)
-        r.port = Ollama.defaultPort
-        (r.startCommand, r.stopCommand) = Ollama.commands(name, embedding: r.isEmbedding)
-        r.freezeAPI(among: config.recipes)
         config.recipes.append(r)
         return r.id
     }

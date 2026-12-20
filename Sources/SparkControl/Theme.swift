@@ -444,7 +444,7 @@ struct EngineBadge: View {
         switch name {
         case "TensorFold": Color(light: 0x5B6CF0, dark: 0x8B9DFF, nvidia: 0x76B900)
         case "vLLM": Color(light: 0xD97706, dark: 0xFBBF24)
-        case "Ollama": Color(light: 0x0D9488, dark: 0x2DD4BF)
+        case "llama.cpp": Color(light: 0x0D9488, dark: 0x2DD4BF)
         case "ComfyUI": Color(light: 0xDB2777, dark: 0xF472B6)
         default: Color(light: 0x71717A, dark: 0x8A8A93)
         }
@@ -454,7 +454,7 @@ struct EngineBadge: View {
         switch name {
         case "TensorFold": Color(light: 0x4338CA, dark: 0xB7C1FF, nvidia: 0x9BD12E)
         case "vLLM": Color(light: 0xB45309, dark: 0xFCD34D)
-        case "Ollama": Color(light: 0x0F766E, dark: 0x5EEAD4)
+        case "llama.cpp": Color(light: 0x0F766E, dark: 0x5EEAD4)
         case "ComfyUI": Color(light: 0xBE185D, dark: 0xF9A8D4)
         default: Color(light: 0x52525B, dark: 0xC4C4CC)
         }

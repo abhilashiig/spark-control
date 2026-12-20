@@ -341,7 +341,7 @@ private struct CopyLink: View {
 private struct ToolsSection: View {
     @Environment(AppState.self) private var state
     @State private var replacing: String?
-    @State private var picked: String?
+    @State private var picked: UUID?
 
     var body: some View {
         @Bindable var state = state
@@ -440,7 +440,7 @@ private struct ToolsSection: View {
         let ix = ClientTool.kiloIndexing(in: (try? String(contentsOf: ClientTool.kilo.file, encoding: .utf8)) ?? "")
         let current = (ix?["model"] as? String).map { m in ((ix?["provider"] as? String).map { $0 + " · " } ?? "") + m }
         let inUse = ix?["enabled"] as? Bool == true && (ix?["openai-compatible"] as? [String: Any])?["baseUrl"] as? String == g.baseURL
-            ? all.first { $0.recipe?.apiID == ix?["model"] as? String } : nil
+            ? all.first { $0.apiID == ix?["model"] as? String } : nil
         let chosen = all.first { $0.id == picked } ?? inUse ?? all.first
         LabeledContent {
             HStack(spacing: 8) {
@@ -473,10 +473,9 @@ private struct ToolsSection: View {
             if let e = state.indexingError, !state.indexingBusy {
                 Text(e).foregroundStyle(.red)
             } else if all.isEmpty {
-                Text("Needs an embedding model, e.g. qwen3-embedding:0.6b from Ollama.")
+                Text("Needs an embedding model, e.g. Qwen3-Embedding-0.6B.")
             }
         }
-        .task { if state.discovered == nil { await state.discover() } }
         .alert("Replace Kilo Code's indexing settings?", isPresented: Binding { replacing != nil } set: { if !$0 { replacing = nil } }) {
             Button("Replace", role: .destructive) {
                 if let chosen { Task { await state.setUpKiloIndexing(chosen) } }

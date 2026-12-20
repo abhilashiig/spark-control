@@ -214,23 +214,15 @@ enum Probe {
         return URLSession(configuration: c)
     }()
 
-    /// What is serving on the model port. `loaded` is Ollama's /api/ps (nil for other servers).
+    /// What is serving on the model port.
     struct Backend {
-        var loaded: [String]?
         var listed: [String]
 
-        /// Ollama lists every pulled model but serves only what it has loaded: an idle Ollama (say, up for a pull) serves nothing.
-        func serves(_ model: String) -> Bool {
-            if let loaded { return model.isEmpty ? !loaded.isEmpty : loaded.contains(Transform.norm(model)) }
-            return model.isEmpty || listed.contains(Transform.norm(model))
-        }
+        func serves(_ model: String) -> Bool { model.isEmpty || listed.contains(Transform.norm(model)) }
     }
 
     static func backend(_ base: String, key apiKey: String? = nil) async -> Backend? {
-        async let listed = ids(base + "/v1/models", "data", "id", apiKey)
-        async let loaded = ids(base + "/api/ps", "models", "name", apiKey)
-        guard let listed = await listed else { return nil }
-        return Backend(loaded: await loaded, listed: listed)
+        await ids(base + "/v1/models", "data", "id", apiKey).map(Backend.init)
     }
 
     private static func ids(_ url: String, _ list: String, _ key: String, _ apiKey: String?) async -> [String]? {

@@ -5,6 +5,12 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Removed
+- Ollama. Its page, installer, search and pulls are gone; GGUF models run with llama.cpp from the Hugging Face page. Models you set up with Ollama stay in the list as Custom models, and nothing on the Spark is touched.
+
+### Changed
+- The Models list filters by llama.cpp, and llama.cpp models get their own badge colour.
+
 ### Fixed
 - Mistral 5 Nano (NemoChonk) models take images in Chat without turning on Image input by hand.
 - The "doesn't take images" alert asks for a restart only when one is needed.

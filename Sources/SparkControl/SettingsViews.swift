@@ -363,7 +363,7 @@ struct ShutdownButton: View {
     }
 }
 
-/// Asks for the Spark password, runs something with `sudo -S` (shutdown, installing Ollama), then forgets it.
+/// Asks for the Spark password, runs something with `sudo -S` (shutdown, a GPU clock cap), then forgets it.
 /// `run` returns an error message, or nil once it worked.
 struct SudoPasswordSheet: View {
     @Environment(\.dismiss) private var dismiss

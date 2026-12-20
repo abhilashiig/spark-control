@@ -261,9 +261,9 @@ enum Transform {
     }
 
     /// Server-reported timing breakdown from an inference engine's response payload
-    /// (vLLM `metrics`, TensorFold `tensorfold`, Ollama/llama.cpp `timings`, SGLang `meta_info`, or Ollama native ns fields).
+    /// (vLLM `metrics`, TensorFold `tensorfold`, llama.cpp `timings` or SGLang `meta_info`).
     struct EngineMetrics: Equatable {
-        /// Engine-measured TTFT (vLLM/TensorFold/SGLang) or pure prompt eval time (Ollama/llama.cpp), in seconds.
+        /// Engine-measured TTFT (vLLM/TensorFold/SGLang) or pure prompt eval time (llama.cpp), in seconds.
         var ttft: Double?
         /// Engine-measured pure prefill duration when reported separately from TTFT (e.g. TensorFold `prefill_seconds`).
         var prefillTime: Double?
@@ -271,9 +271,9 @@ enum Transform {
         var decodeTime: Double?
         /// Engine-measured scheduler queue wait, in seconds (vLLM `queue_time_ms`, SGLang `queue_time`).
         var queueTime: Double?
-        /// Engine-computed prefill speed (tok/s) when directly reported (e.g. Ollama/llama.cpp `prompt_per_second`).
+        /// Engine-computed prefill speed (tok/s) when directly reported (e.g. llama.cpp `prompt_per_second`).
         var prefillTPS: Double?
-        /// Engine-computed decode speed (tok/s) when directly reported (e.g. TensorFold `tokens_per_second`, Ollama/llama.cpp `predicted_per_second`, vLLM `mean_itl_ms` fallback).
+        /// Engine-computed decode speed (tok/s) when directly reported (e.g. TensorFold `tokens_per_second`, llama.cpp `predicted_per_second`, vLLM `mean_itl_ms` fallback).
         var decodeTPS: Double?
         /// Cached prompt tokens from timings (e.g. llama.cpp `cache_n`, SGLang `cached_tokens`) when `usage` omitted them.
         var cachedTokens: Int?
@@ -325,9 +325,8 @@ enum Transform {
     /// Reads engine-native timing metrics from a response object when present:
     /// - vLLM (`--enable-per-request-metrics`): `metrics.{time_to_first_token_ms, generation_time_ms, queue_time_ms, mean_itl_ms}`
     /// - TensorFold: `tensorfold.{time_to_first_token, prefill_seconds, seconds, tokens_per_second}`
-    /// - Ollama / llama.cpp: `timings.{prompt_n, prompt_ms, prompt_per_second, predicted_n, predicted_ms, predicted_per_second, cache_n}`
+    /// - llama.cpp: `timings.{prompt_n, prompt_ms, prompt_per_second, predicted_n, predicted_ms, predicted_per_second, cache_n}`
     /// - SGLang: `meta_info.{queue_time, prefill_latency, e2e_latency, cached_tokens}`
-    /// - Ollama native nanosecond fields: `prompt_eval_duration`, `eval_duration`
     static func engineMetrics(_ obj: [String: Any]) -> EngineMetrics? {
         // 1. vLLM per-request metrics (also inside Responses API `response.metrics`)
         let metricsObj = (obj["metrics"] as? [String: Any])
@@ -357,7 +356,7 @@ enum Transform {
             if out.hasTimings { return out }
         }
 
-        // 3. Ollama / llama.cpp OpenAI-compatible `timings`
+        // 3. llama.cpp OpenAI-compatible `timings`
         if let t = obj["timings"] as? [String: Any] {
             let pMS = num(t["prompt_ms"]).flatMap { $0 > 0 ? $0 : nil }
             let pN = num(t["prompt_n"]).flatMap { $0 > 0 ? $0 : nil }
@@ -388,18 +387,6 @@ enum Transform {
             let out = EngineMetrics(ttft: prefill, prefillTime: prefill, decodeTime: decode, queueTime: queue,
                                     prefillTPS: nil, decodeTPS: nil, cachedTokens: cached)
             if out.hasTimings || out.queueTime != nil { return out }
-        }
-
-        // 5. Ollama native nanosecond fields (e.g. `/api/chat` or adapters forwarding them)
-        let pDur = num(obj["prompt_eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
-        let eDur = num(obj["eval_duration"]).flatMap { $0 > 0 ? $0 / 1e9 : nil }
-        if pDur != nil || eDur != nil {
-            let pN = num(obj["prompt_eval_count"]).flatMap { $0 > 0 ? $0 : nil }
-            let eN = num(obj["eval_count"]).flatMap { $0 > 0 ? $0 : nil }
-            return EngineMetrics(ttft: pDur, prefillTime: pDur, decodeTime: eDur, queueTime: nil,
-                                 prefillTPS: pN.flatMap { n in pDur.map { n / $0 } },
-                                 decodeTPS: eN.flatMap { n in eDur.map { n / $0 } },
-                                 cachedTokens: nil)
         }
 
         return nil
@@ -438,7 +425,7 @@ enum Transform {
     private static let dataPrefix = Data("data:".utf8)
     private static let metadataKeys = [
         Data("\"usage\"".utf8), Data("\"metrics\"".utf8), Data("\"tensorfold\"".utf8),
-        Data("\"timings\"".utf8), Data("\"meta_info\"".utf8), Data("\"eval_duration\"".utf8),
+        Data("\"timings\"".utf8), Data("\"meta_info\"".utf8),
     ]
 
     /// One SSE line (including its newline). Fast-skips normal token lines without JSON parsing;
@@ -620,17 +607,6 @@ enum Transform {
             }
         }
         return false
-    }
-
-    /// `…/manifests/<registry>/<namespace>/<repo>/<tag>` → the name `ollama run` uses.
-    static func ollamaName(manifestPath: String) -> String? {
-        guard let r = manifestPath.range(of: "/manifests/") else { return nil }
-        let p = manifestPath[r.upperBound...].split(separator: "/").map(String.init)
-        guard p.count == 4 else { return nil }
-        if p[0] == "registry.ollama.ai" {
-            return p[1] == "library" ? "\(p[2]):\(p[3])" : "\(p[1])/\(p[2]):\(p[3])"
-        }
-        return "\(p[0])/\(p[1])/\(p[2]):\(p[3])"
     }
 
     /// Which app sent a request: the header Spark Control writes into the coding tools it sets up, else the name the

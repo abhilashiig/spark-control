@@ -3,7 +3,7 @@ import Foundation
 /// Unsloth Studio on the Spark for fine-tuning: Unsloth's own installer, pinned to a commit and kept in Spark
 /// Control's folder, and a server that listens only on the Spark itself. The Mac reaches it through an SSH tunnel;
 /// Studio sees a loopback client there and fills in its first-login password itself.
-/// Not an inference engine here: models it exports go through vLLM, TensorFold or Ollama as usual.
+/// Not an inference engine here: models it exports go through vLLM, TensorFold or llama.cpp as usual.
 enum Unsloth {
     /// The `unsloth` release the pinned installer installs at least (it takes the newest one on PyPI).
     static let version = "2026.12.12"

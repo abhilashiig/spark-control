@@ -1,6 +1,6 @@
 import Foundation
 
-/// A download running detached on the Spark (an Ollama pull, a Hugging Face download), read from its records in
+/// A download running detached on the Spark (a Hugging Face download, a backup), read from its records in
 /// TensorFold's data folder: `<key>.log`, `.pid`, and `.ok` once it finished.
 struct Job: Identifiable, Hashable {
     enum State: String { case running, done, failed }
@@ -221,6 +221,9 @@ enum HF {
             && !low.hasPrefix("mtp-") && !low.hasPrefix("dflash-")
     }
 
+    /// ponytail: weights only, plus the system reserve; the KV cache for a long context needs more on top.
+    static func fits(_ bytes: Int64, memory: Int64, reserve: Int64) -> Bool { bytes + reserve <= memory }
+
     /// The model quants of a repo's GGUF files, smallest first. Vision projectors (see `projector`), MTP drafts,
     /// imatrix and LoRA files are left out.
     static func quants(_ files: [File]) -> [Quant] {
@@ -356,165 +359,4 @@ enum HF {
               (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return accountName(String(decoding: data, as: UTF8.self))
     }
-}
-
-/// Ollama on the Spark: install, search ollama.com's library with each tag's download size, and pull. ollama.com has
-/// no search API, so results are read from its pages.
-enum Ollama {
-    /// Ollama's own default, so it can run beside models on the Spark's model port. Set OLLAMA_HOST=0.0.0.0:11434
-    /// on the Spark so this Mac can reach it.
-    static let defaultPort = 11434
-
-    /// Start and stop commands that need nothing but a stock install: start the service if it's down (the way pulls
-    /// do), then load the model and keep it loaded until stopped. Embedding models only accept /api/embed; others
-    /// load with an empty /api/generate. Stopping unloads the model and leaves the service up.
-    static func commands(_ name: String, embedding: Bool) -> (start: String, stop: String) {
-        let api = "http://localhost:\(defaultPort)/api"
-        let e = JSONEncoder()
-        e.outputFormatting = .withoutEscapingSlashes
-        let model = String(decoding: (try? e.encode(name)) ?? Data(), as: UTF8.self)
-        func call(_ keep: Int) -> String {
-            let body = embedding ? #"{"model":\#(model),"input":"x","keep_alive":\#(keep)}"# : #"{"model":\#(model),"keep_alive":\#(keep)}"#
-            // Ollama's error (an unknown architecture or projector) goes to the log, not just "error: 500".
-            return "o=$(curl -sS --fail-with-body \(api)/\(embedding ? "embed" : "generate") -d \(SSH.quote(body))) || { echo \"$o\"; exit 22; }"
-        }
-        let start = "curl -sf \(api)/version >/dev/null || sudo -n systemctl start ollama; "
-            + "for i in $(seq 60); do curl -sf \(api)/version >/dev/null && break; sleep 1; done; " + call(-1)
-        return (start, call(0))
-    }
-
-    struct Tag: Hashable {
-        /// What `ollama pull` takes, e.g. qwen3.8:27b-q4_K_M.
-        var name: String
-        var bytes: Int64
-    }
-
-    struct Result: Identifiable, Hashable {
-        var id: String
-        var summary: String
-        var tags: [Tag]
-    }
-
-    struct Status: Equatable {
-        /// nil when Ollama isn't installed.
-        var version: String?
-        var pulls: [Job] = []
-    }
-
-    // MARK: Search
-
-    /// Local models only (cloud-only ones can't be pulled), most popular first (the default order).
-    static func searchURL(_ query: String) -> URL {
-        var c = URLComponents(string: "https://ollama.com/search")!
-        c.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "c", value: "local")]
-        return c.url!
-    }
-
-    /// Each result is `<a href="/library/NAME" …><h2 …>` with a `line-clamp-2` paragraph for its summary.
-    static func parseSearch(_ html: String) -> [(name: String, summary: String)] {
-        html.components(separatedBy: "<a href=\"/library/").dropFirst().compactMap { part in
-            guard let name = part.split(separator: "\"", maxSplits: 1).first.map(String.init),
-                  !name.contains(":"), !name.contains("/"), part.prefix(2000).contains("<h2") else { return nil }
-            let summary = part.firstMatch(of: try! Regex(#"<p class="mt-1 line-clamp-2[^"]*">([^<]*)</p>"#))?.output[1].substring.map(String.init) ?? ""
-            return (name, entities(summary).trimmingCharacters(in: .whitespacesAndNewlines))
-        }
-    }
-
-    /// Each tag has a mobile row, `<a href="/library/NAME:TAG" class="md:hidden …">`, whose text reads
-    /// `DIGEST • 18GB • 256K context window`. Cloud tags have no size and are skipped.
-    static func parseTags(_ html: String) -> [Tag] {
-        var seen = Set<String>()
-        return html.components(separatedBy: "href=\"/library/").compactMap { part in
-            guard let q = part.firstIndex(of: "\""), part[q...].hasPrefix("\" class=\"md:hidden") else { return nil }
-            let name = String(part[..<q])
-            guard name.contains(":"), !name.hasSuffix("cloud"), seen.insert(name).inserted,
-                  let m = part.firstMatch(of: try! Regex(#"• ([0-9.]+)\s*([KMGT]?B) •"#)),
-                  let n = m.output[1].substring.flatMap({ Double($0) }), let u = m.output[2].substring else { return nil }
-            let unit: Double = ["KB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12][String(u)] ?? 1
-            return Tag(name: name, bytes: Int64(n * unit))
-        }
-    }
-
-    private static func entities(_ s: String) -> String {
-        [("&amp;", "&"), ("&#39;", "'"), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">")]
-            .reduce(s) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
-    }
-
-    private static func page(_ url: URL) async -> String? {
-        guard let (data, resp) = try? await URLSession.shared.data(from: url),
-              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    /// The first page of results (20 models) with every tag's size, fetched side by side. nil if ollama.com can't be read.
-    static func search(_ query: String) async -> [Result]? {
-        guard let html = await page(searchURL(query)) else { return nil }
-        let found = parseSearch(html)
-        let tags = await withTaskGroup(of: (String, [Tag]).self) { group in
-            for f in found {
-                group.addTask {
-                    let url = URL(string: "https://ollama.com/library")!.appending(path: f.name).appending(path: "tags")
-                    return (f.name, await page(url).map(parseTags) ?? [])
-                }
-            }
-            return await group.reduce(into: [String: [Tag]]()) { $0[$1.0] = $1.1 }
-        }
-        return found.map { Result(id: $0.name, summary: $0.summary, tags: tags[$0.name] ?? []) }
-    }
-
-    /// ponytail: weights only, plus the system reserve; the KV cache for a long context needs more on top.
-    static func fits(_ bytes: Int64, memory: Int64, reserve: Int64) -> Bool { bytes + reserve <= memory }
-
-    // MARK: Pulls
-
-    static func key(_ name: String) -> String { Jobs.key("ollama", name) }
-
-    /// Runs `cmd` with Ollama's server up, leaving its exit code in $r. If the server isn't up, it's started with
-    /// `sudo -n` (a stock install keeps it running; a setup that starts it on demand allows that without a password)
-    /// and stopped again afterwards unless a model was loaded meanwhile. Run it in an interactive shell, so an
-    /// OLLAMA_HOST set in ~/.bashrc points the client at the right port.
-    static func withServer(_ cmd: String) -> String {
-        """
-        up() { ollama list >/dev/null 2>&1; }
-        s=; if ! up; then sudo -n systemctl start ollama 2>/dev/null && s=1; for i in $(seq 30); do up && break; sleep 1; done; fi
-        if ! up; then [ -n "$s" ] && sudo -n systemctl stop ollama; echo "✗ Ollama isn't running on the Spark and couldn't be started without a password. Start it (sudo systemctl start ollama), then retry."; exit 1; fi
-        \(cmd); r=$?
-        [ -n "$s" ] && [ -z "$(ollama ps 2>/dev/null | tail -n +2)" ] && sudo -n systemctl stop ollama
-        """
-    }
-
-    /// Pulls detached from SSH, like every other download.
-    static func pullScript(_ name: String) -> String {
-        Jobs.launch(key(name), withServer("ollama pull \(SSH.quote(name))") + "\n[ $r = 0 ] && touch \"$D/$K.ok\"; exit $r")
-    }
-
-    /// Blobs another model shares stay; Ollama frees only what no other model uses.
-    static func deleteScript(_ name: String) -> String {
-        withServer("ollama rm \(SSH.quote(name))") + "\nexit $r"
-    }
-
-    /// The installed version, and each pull (see `Jobs.lines`).
-    static let statusScript = #"""
-    command -v ollama >/dev/null && echo "OLLAMA|$(ollama -v 2>&1 | grep -o '[0-9]*\.[0-9]*\.[0-9]*' | tail -1)"
-    """# + "\n" + Jobs.lines("ollama")
-
-    static func parseStatus(_ output: String) -> Status {
-        var s = Status()
-        for line in output.split(separator: "\n") where line.hasPrefix("OLLAMA|") {
-            let v = line.dropFirst("OLLAMA|".count)
-            s.version = v.isEmpty ? "?" : String(v)
-        }
-        s.pulls = Jobs.parse(output, "ollama")
-        return s
-    }
-
-    static func dismissScript(_ name: String) -> String { Jobs.dismiss(key(name)) }
-
-    /// ollama.com's installer, run as root: it adds a system service, which over SSH can't ask for a password midway.
-    /// The service listens only on localhost by default; the drop-in opens it to this Mac on the default port.
-    static let installCommand = "sh -c " + SSH.quote("""
-        curl -fsSL https://ollama.com/install.sh | sh && mkdir -p /etc/systemd/system/ollama.service.d \
-        && printf '[Service]\\nEnvironment="OLLAMA_HOST=0.0.0.0:\(defaultPort)"\\n' > /etc/systemd/system/ollama.service.d/spark-control.conf \
-        && systemctl daemon-reload && systemctl restart ollama
-        """)
 }

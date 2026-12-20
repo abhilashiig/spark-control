@@ -126,7 +126,7 @@ extension AppState {
         var name = String(repo.split(separator: "/").last ?? "")
         if name.lowercased().hasSuffix("-gguf") { name.removeLast(5) }
         var r = Recipe(name: name + " " + quant.tag, startCommand: "", stopCommand: "")
-        // The same quant may already run under Ollama with this name.
+        // Another model may already have this name.
         if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " llama.cpp" }
         let port = freePort(from: config.device?.backendPort ?? 18300)
         r.port = port
@@ -163,73 +163,6 @@ extension AppState {
     func hfDismiss(_ repo: String) async {
         _ = await tfRun(Jobs.dismiss(HF.key(repo)), timeout: 30)
         await hfRefresh()
-    }
-
-    func ollamaRefresh() async {
-        guard let res = await tfRun(Ollama.statusScript, timeout: 30), res.code == 0 else { return }
-        let new = Ollama.parseStatus(res.output)
-        ollama = new
-        if new.pulls.contains(where: { $0.state == .done }) { await discover() }
-    }
-
-    /// Without a password it tries passwordless sudo; with one, `sudo -S` over stdin. Returns an error message, or nil.
-    func ollamaInstall(password: String? = nil) async -> String? {
-        guard !tfBusy else { return nil }
-        tfBusy = true
-        tfLog = []
-        defer { tfBusy = false }
-        event("Installing Ollama on the Spark")
-        let cmd = (password == nil ? "sudo -n " : "sudo -S -p '' ") + Ollama.installCommand
-        let res = await tfRun(cmd, timeout: 1800, stream: "Ollama", input: password)
-        await ollamaRefresh()
-        if res?.code == 0 {
-            event("Ollama installed")
-            await discover()
-            return nil
-        }
-        event("Installing Ollama failed")
-        if password == nil, res?.output.contains("password") == true { return "Installing Ollama needs your Spark password for sudo." }
-        return password == nil ? "Installing Ollama failed. See the log on the Ollama page." : "Installing Ollama failed. Check the password, or the log on the Ollama page."
-    }
-
-    func ollamaSearch(_ query: String) async {
-        ollamaSearching = true
-        defer { ollamaSearching = false }
-        guard let results = await Ollama.search(query.trimmingCharacters(in: .whitespaces)) else {
-            event("Couldn't search ollama.com")
-            return
-        }
-        ollamaResults = results
-        ollamaQuery = query
-    }
-
-    func ollamaPull(_ name: String) async {
-        event("Pulling \(name) with Ollama")
-        let res = await tfRun(Ollama.pullScript(name), timeout: 30, interactive: true)
-        if res?.code != 0 { event("Couldn't start pulling \(name): \(res?.output ?? "Spark unreachable")") }
-        await ollamaRefresh()
-    }
-
-    func ollamaCancel(_ name: String) async {
-        _ = await tfRun(TensorFold.cancelScript(Ollama.key(name)), timeout: 30)
-        event("Cancelled pulling \(name)")
-        await ollamaRefresh()
-    }
-
-    /// Recipes that run this Ollama model.
-    func recipes(forOllama name: String) -> [Recipe] {
-        config.recipes.filter { !$0.upstreamModel.isEmpty && Transform.norm($0.upstreamModel) == Transform.norm(name) }
-    }
-
-    func ollamaDelete(_ name: String) async {
-        let res = await tfRun(Ollama.deleteScript(name), timeout: 120, interactive: true)
-        event(res?.code == 0 ? "Deleted \(name) from Ollama" : "Deleting \(name) failed: \(res?.output ?? "Spark unreachable")")
-        await discover()
-    }
-
-    func ollamaDismiss(_ name: String) async {
-        _ = await tfRun(Ollama.dismissScript(name), timeout: 30)
-        await ollamaRefresh()
     }
 }
 
@@ -573,7 +506,7 @@ private struct GetModelPopover: View {
     private func quantRow(_ q: HF.Quant, projector: HF.File?) -> some View {
         let files = q.files + (projector.map { [$0.path] } ?? [])
         let bytes = q.bytes + (projector?.size ?? 0)
-        let fits = Ollama.fits(bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve)
+        let fits = HF.fits(bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve)
         let have = state.hfLocal[repo].map { local in files.allSatisfy(local.contains) } == true
         let busy = state.hf?.downloads.contains { $0.id == repo && $0.state == .running } == true
         return HStack(spacing: 10) {
@@ -732,197 +665,6 @@ private struct HFSignInSheet: View {
             error = await state.hfSignIn(token: token)
             working = false
             if error == nil { token = ""; dismiss() }
-        }
-    }
-}
-
-// MARK: Ollama
-
-struct DiscoveredView: View {
-    @Environment(AppState.self) private var state
-    @Binding var selection: Pane?
-    @State private var query = ""
-    @AppStorage("ollamaFitsOnly") private var fitsOnly = true
-    @State private var installError: String?
-    @State private var deleting: String?
-
-    var body: some View {
-        Form {
-            Section {
-                engineRow
-                if state.tfLogOwner == "Ollama", !state.tfLog.isEmpty { LogBox(lines: state.tfLog) }
-            } header: {
-                Text("Engine")
-            }
-
-            if let pulls = state.ollama?.pulls.filter({ $0.state != .done }), !pulls.isEmpty {
-                Section("Pulling") {
-                    ForEach(pulls) { pullRow($0) }
-                }
-            }
-
-            Section {
-                if let names = state.discovered, !names.isEmpty {
-                    ForEach(names, id: \.self) { installedRow($0) }
-                } else if state.discovering {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Text(state.discovered == nil ? "Not scanned yet." : "No models pulled yet. Search below, or pull with `ollama pull` on the Spark.")
-                        .foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("On the Spark")
-            }
-
-            Section {
-                if state.ollamaSearching {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else if let results = state.ollamaResults {
-                    let shown = results.compactMap(filtered)
-                    if shown.isEmpty { Text("No matching models\(fitsOnly ? " that fit in memory" : "").").foregroundStyle(.secondary) }
-                    ForEach(shown) { resultRow($0) }
-                } else {
-                    Text("Search ollama.com above.").foregroundStyle(.secondary)
-                }
-            } header: {
-                Text(state.ollamaQuery.isEmpty ? "Popular on ollama.com" : "Results for “\(state.ollamaQuery)”")
-            } footer: {
-                Text(fitsOnly
-                     ? "Sizes up to \(limit.formatted(.byteCount(style: .memory))). Long contexts need more."
-                     : "Some sizes won't fit in memory.")
-            }
-        }
-        .page()
-        .pageHeader("Ollama") {
-            Segments(selection: $fitsOnly, options: [(false, "All Sizes"), (true, "Fits in Memory")])
-                .help("Show only sizes that fit in the Spark's memory")
-            HeaderSearch(text: $query, prompt: "Search ollama.com") { Task { await state.ollamaSearch(query) } }
-            Button {
-                Task { await state.discover(); await state.ollamaRefresh() }
-            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
-                .help("Refresh")
-                .disabled(state.discovering || state.route == nil)
-        }
-        .task {
-            if state.route != nil {
-                await state.ollamaRefresh()
-                if state.discovered == nil { await state.discover() }
-            }
-            if state.ollamaResults == nil { await state.ollamaSearch("") }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(3))
-                if state.ollama?.pulls.contains(where: { $0.state == .running }) == true { await state.ollamaRefresh() }
-            }
-        }
-        .confirmationDialog("Delete \(deleting ?? "") from the Spark?",
-                            isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
-                            presenting: deleting) { name in
-            Button("Delete", role: .destructive) { Task { await state.ollamaDelete(name) } }
-        } message: { name in
-            let models = state.recipes(forOllama: name).map(\.name)
-            Text("\(models.isEmpty ? "" : "\(models.joined(separator: ", ")) will need it pulled again. ")This can't be undone.")
-        }
-        .sheet(isPresented: Binding(get: { installError != nil }, set: { if !$0 { installError = nil } })) {
-            SudoPasswordSheet(title: "Install Ollama", button: "Install", target: state.sshTarget ?? "", error: installError) {
-                await state.ollamaInstall(password: $0)
-            }
-        }
-    }
-
-    private var limit: Int64 { state.sparkMemoryTotal - AppState.systemReserve }
-
-    /// With Fits in Memory on, only the tags that fit, and no model without one.
-    private func filtered(_ r: Ollama.Result) -> Ollama.Result? {
-        guard fitsOnly else { return r }
-        var r = r
-        r.tags = r.tags.filter { Ollama.fits($0.bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve) }
-        return r.tags.isEmpty ? nil : r
-    }
-
-    private var engineRow: some View {
-        HStack(spacing: 12) {
-            IconTile(symbol: "magnifyingglass", tint: .brown, size: 40)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(state.ollama?.version.map { "Ollama \($0)" } ?? (state.ollama == nil ? "Ollama" : "Ollama isn't installed"))
-                    .font(.headline)
-                Text(state.route == nil ? "The Spark is unreachable."
-                     : state.ollama?.version != nil ? "Runs GGUF models in many sizes. Pulls go straight to the Spark."
-                     : "Installs with ollama.com's installer as a system service, so it needs sudo.")
-                    .font(.callout).foregroundStyle(.secondary)
-            }
-            Spacer()
-            if state.tfBusy {
-                ProgressView().controlSize(.small)
-            } else if state.ollama != nil, state.ollama?.version == nil {
-                Button("Install") { Task { installError = await state.ollamaInstall() } }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(state.route == nil)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func installedRow(_ name: String) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: "shippingbox").foregroundStyle(.secondary)
-            Text(name).font(.body.monospaced()).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            if let id = state.recipeID(forOllama: name) {
-                Button("Configured") { selection = .model(id) }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("Set Up…") { selection = .model(state.addRecipe(fromOllama: name)) }
-            }
-            let loaded = state.recipes(forOllama: name).contains { state.phase(for: $0) == .ready || state.phase(for: $0).busy }
-            Button("Delete…", role: .destructive) { deleting = name }
-                .disabled(loaded || state.route == nil)
-                .help(loaded ? "Stop the model first" : "Delete from the Spark")
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func pullRow(_ p: Job) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(p.id).font(.body.monospaced()).lineLimit(1)
-                if p.state == .running, let f = p.percent { ProgressView(value: f) }
-                Text(p.last.isEmpty ? "Starting…" : p.last)
-                    .font(.caption).foregroundStyle(p.state == .failed ? .red : .secondary).lineLimit(2)
-            }
-            Spacer()
-            if p.state == .running {
-                Button("Cancel") { Task { await state.ollamaCancel(p.id) } }
-            } else {
-                Button("Retry") { Task { await state.ollamaPull(p.id) } }
-                Button("Dismiss") { Task { await state.ollamaDismiss(p.id) } }
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
-    private func resultRow(_ r: Ollama.Result) -> some View {
-        DisclosureGroup {
-            ForEach(r.tags, id: \.self) { t in
-                let pulled = state.discovered?.contains(t.name) == true
-                let pulling = state.ollama?.pulls.contains { $0.id == t.name && $0.state == .running } == true
-                let fits = Ollama.fits(t.bytes, memory: state.sparkMemoryTotal, reserve: AppState.systemReserve)
-                HStack {
-                    Text(t.name).font(.callout.monospaced()).lineLimit(1).truncationMode(.middle)
-                    Spacer()
-                    Text(t.bytes.formatted(.byteCount(style: .file)))
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(fits ? Color.secondary : Color.red)
-                        .help(fits ? "Fits in the Spark's memory" : "Too big for the Spark's memory")
-                    Button(pulled ? "Pulled" : "Pull") { Task { await state.ollamaPull(t.name) } }
-                        .disabled(pulled || pulling || state.ollama?.version == nil || state.route == nil)
-                }
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(r.id).font(.headline)
-                if !r.summary.isEmpty { Text(r.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
-            }
         }
     }
 }

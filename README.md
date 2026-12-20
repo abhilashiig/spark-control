@@ -49,8 +49,8 @@ your Mac, while the Spark does the heavy lifting.
 
 ### 🚀 Run models
 - **One table for every model**, whatever runs it. Start, stop and switch with a click.
-- **Four engines, each installed on the Spark with one click:** **TensorFold**, **vLLM**, **Ollama** (search
-  ollama.com for sizes that fit the Spark's memory and pull them), and any **custom** server that speaks the OpenAI API.
+- **Four engines, each installed on the Spark with one click:** **TensorFold**, **vLLM**, **llama.cpp** (pick
+  one quant of a GGUF repo on Hugging Face and download only that), and any **custom** server that speaks the OpenAI API.
 - **Models tuned for the Spark:** the TensorFold and vLLM catalogs list models tested on a GB10, each with
   the quantization, speculative decoding, context window and memory that worked best there, and notes on the
   speed measured. Download, press ▶︎, and it starts with those settings.
@@ -79,7 +79,7 @@ Chats get a title automatically, and you can edit and resend any message.
 - **API Access** gives you the URL, the API key and ready-to-paste code.
 - **Coding tools set up in one click:** adds your models to **Kilo Code**, **Pi** and **Hermes**, with
   prices and whether each model reasons or takes images, and keeps them up to date. One more click points
-  Kilo Code's codebase indexing at a small embedding model on the Spark, pulled with Ollama.
+  Kilo Code's codebase indexing at a small embedding model on the Spark.
 - Only apps on your Mac can reach it, unless you choose to allow other devices.
 
 <img src="docs/screenshots/light/api.png" width="860" alt="API Access: the base URL, a ready-to-run snippet, and Kilo Code, Pi and Hermes kept in sync">
@@ -159,8 +159,8 @@ print(reply.choices[0].message.content)
 - The app reaches the Spark over **SSH with your own key**, and its models over your network or Tailscale.
 - **Web UIs stay private:** ComfyUI, Unsloth Studio and the DGX Dashboard listen only on the Spark itself
   and are reached through SSH tunnels.
-- **Nothing is installed on the Spark unless you ask for it**, and only Ollama's installer and
-  mounting or formatting a backup drive need `sudo` (your password is used once and never stored).
+- **Nothing is installed on the Spark unless you ask for it.** Actions that need `sudo`, such as mounting or
+  formatting a backup drive, ask for your password once and never store it.
 - **Costs are estimates** from the prices you set. Nothing is billed.
 
 Settings, chats and usage history live in one SQLite database in `~/Library/Application Support/Spark Control/`.

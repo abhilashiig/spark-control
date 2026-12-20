@@ -84,8 +84,6 @@ struct Recipe: Codable, Identifiable, Hashable {
     var tensorfold: String?
     /// Set for models added from the vLLM catalog: the catalog id.
     var vllm: String?
-    /// Set for models added from the DGPP catalog: the catalog id.
-    var dgpp: String?
     /// How a vLLM catalog model with modes runs; its start command carries that mode's flags.
     var mode: VLLM.Mode?
     /// Memory it needs while running, in GB: set on its page, or measured on a start (`memoryMeasured`).
@@ -1013,7 +1011,6 @@ extension Recipe {
         rules = try c.value(.rules, or: d.rules)
         tensorfold = try c.decodeIfPresent(String.self, forKey: .tensorfold)
         vllm = try c.decodeIfPresent(String.self, forKey: .vllm)
-        dgpp = try c.decodeIfPresent(String.self, forKey: .dgpp)
         mode = (try? c.decodeIfPresent(VLLM.Mode.self, forKey: .mode)) ?? nil
         memoryGB = try c.decodeIfPresent(Double.self, forKey: .memoryGB)
         memoryMeasured = try c.value(.memoryMeasured, or: d.memoryMeasured)

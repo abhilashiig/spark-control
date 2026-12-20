@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Removed
+- DGPP. Models added from its catalog stay in the Models list but no longer start: delete them there. Downloaded weights stay on the Spark.
+
 ## [1.21.1] - 2026-12-20
 
 ### Fixed

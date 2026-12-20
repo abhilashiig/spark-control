@@ -1049,55 +1049,6 @@ for (name, s) in [("wifi list", WiFi.listScript), ("wifi switch", WiFi.switchScr
     check(code == 0, "\(name) script parses: \(out)")
 }
 
-// DGPP: the catalog is DGPP's single-Spark templates, served with only the HTTP settings swapped
-check(Set(DGPP.catalog.map(\.id)).count == DGPP.catalog.count, "DGPP catalog ids are unique")
-for m in DGPP.catalog {
-    let t = (try? JSONSerialization.jsonObject(with: Data(m.template.utf8))) as? [String: Any]
-    let c = DGPP.config(m, port: 18301)
-    let co = c.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [String: Any]
-    let http = co?["http"] as? [String: Any]
-    let engine = Transform.topLevelMembers([UInt8](m.template.utf8)).flatMap { ms in ms.first { $0.key == "engine" }.map { String(decoding: Array(m.template.utf8)[$0.value], as: UTF8.self) } }
-    check(t?["world_size"] as? Int == 1 && !m.repo.id.isEmpty && http?["port"] as? Int == 18301 && http?["bind_host"] as? String == "0.0.0.0"
-          && co?["model"] as? String == m.repo.id && engine.map { c?.contains("\"engine\":" + $0) == true } == true,
-          "\(m.id): a single-Spark template, its engine settings kept byte for byte, served on the model's port")
-}
-let dq = DGPP.model("qwen4-35b-a3b-fp8")!, dn = DGPP.model("qwen3.8-27b-nvfp4")!, df = DGPP.model("flint")!
-check(dq.served == "Qwen4-35B-A3B" && df.served == "HawkBearPig/flint-FP8-NVFP4" && dq.drafter == nil
-      && dn.downloads.map(\.id) == ["unsloth/Qwen3.8-27B-NVFP4", "z-lab/Qwen3.8-27B-DFlash2"] && dq.repo.revision == nil,
-      "DGPP serves the template's alias, else the repo; a DFlash drafter downloads too; repos follow main")
-check(DGPP.config(dq, port: 18301)?.contains(#""prefill_fp8_gemm":true"#) == true
-      && DGPP.config(dn, port: 1)?.contains(#""mtp_schedule_base_ms":130.0"#) == true && DGPP.config(dn, port: 1)?.contains(#""mtp_draft_temperature":0.7"#) == true,
-      "DGPP settings keep their exact numbers")
-for (name, s) in [("dgpp install", DGPP.installScript), ("dgpp remove", DGPP.removeScript), ("dgpp status", DGPP.statusLines),
-                  ("dgpp download", DGPP.downloadScript(dn)), ("dgpp delete", DGPP.deleteScript(dn)),
-                  ("dgpp start", DGPP.startCommand(dq, port: 18301)), ("dgpp plan", DGPP.planScript(dq, port: 18301)), ("dgpp ffmpeg check", DGPP.ffmpegCheck), ("dgpp ffmpeg install", DGPP.ffmpegInstall), ("dgpp stop", DGPP.stopCommand(port: 18301))] {
-    let (code, out) = bash(s, syntaxOnly: true)
-    check(code == 0, "\(name) script parses: \(out)")
-}
-let dgppStop = DGPP.stopCommand(port: 18301)
-let dgppPat = String(dgppStop.split(separator: "'")[1])
-let dgppArgs = "/home/a/.local/share/spark-control/dgpp/bin/dgpp-serve --config /home/a/.local/share/spark-control/dgpp-run/18301.json"
-check(bash("printf '%s\\n' \(SSH.quote(dgppArgs)) | grep -qE \(SSH.quote(dgppPat))").0 == 0
-      && bash("printf '%s\\n' \(SSH.quote(dgppArgs.replacingOccurrences(of: "18301", with: "18302"))) | grep -qE \(SSH.quote(dgppPat))").0 != 0
-      && DGPP.startCommand(dq, port: 18301).contains("--config \"$HOME/.local/share/spark-control/dgpp-run/18301.json\""),
-      "DGPP stop finds the server started on its port and no other")
-let dgppPlan = DGPP.plan("""
-2026-12-20 04:34:56.947 INFO  serve: request context limit 524288 tokens — the lesser of the 1048576-token positional ceiling (the checkpoint's own rope) and the 524288-token K/V pool (engine.kv_capacity 524288); one request may reach the limit, the pool is what seats them all
-2026-12-20 04:34:57.272 INFO  rank 0: memory plan total 61.73 GiB (60.19 GiB device + 1.54 GiB pinned) + 0.83 GiB of driver page records against 62.72 GiB available, which leaves 0.16 GiB (reserve asked: 0.00 GiB; device free 58.45 GiB of 121.63 GiB, host available 62.72 GiB)
-""")
-check(dgppPlan.memoryGB == 70 && dgppPlan.context == 524_288 && DGPP.plan("error").memoryGB == nil,
-      "DGPP's memory plan gives memory (plan + page records, 2 GB spare) and the request context limit; got \(dgppPlan)")
-check(TensorFold.parseStatus("DGPP|0.4.10\n").dgpp == "0.4.10" && TensorFold.parseStatus("DGPP|\n").dgpp == "" && TensorFold.parseStatus("").dgpp == nil,
-      "DGPP status: version, not installed, not checked")
-var dgppRecipe = Recipe(name: "D", startCommand: "x", stopCommand: "")
-dgppRecipe.dgpp = "flint"
-check((try? JSONDecoder().decode(Recipe.self, from: JSONEncoder().encode(dgppRecipe)))?.dgpp == "flint", "a recipe keeps its DGPP catalog id")
-let dgppScratch = FileManager.default.temporaryDirectory.appending(path: "dgpp-\(UUID().uuidString)").path
-let dgppRun = bash(DGPP.startCommand(df, port: 18301).replacingOccurrences(of: "exec ", with: "echo "), env: ["HOME": dgppScratch])
-let dgppFile = (try? String(contentsOfFile: dgppScratch + "/.local/share/spark-control/dgpp-run/18301.json", encoding: .utf8)) ?? ""
-check(dgppRun.0 == 0 && dgppFile.trimmingCharacters(in: .newlines) == DGPP.config(df, port: 18301), "DGPP start writes the settings file it serves: \(dgppRun.1)")
-try? FileManager.default.removeItem(atPath: dgppScratch)
-
 // Hugging Face cache
 let hfStatus0 = HF.Repo(type: "model", repo: "a/b", bytes: 0, partial: 0, state: .idle, user: "")
 for (name, s) in [("hf status", HF.statusScript), ("hf delete", HF.deleteScript(HF.Repo(type: "model", repo: "a/b", bytes: 0, partial: 0, state: .idle, user: ""), records: ["x"])),

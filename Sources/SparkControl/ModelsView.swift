@@ -55,7 +55,7 @@ struct ModelsView: View {
 
     private var filters: [String] {
         let engines = Set(state.config.recipes.map(state.engineName))
-        return ["All", "Running"] + ["TensorFold", "vLLM", "DGPP", "llama.cpp", "Custom"].filter(engines.contains)
+        return ["All", "Running"] + ["TensorFold", "vLLM", "llama.cpp", "Custom"].filter(engines.contains)
     }
 
     private var shown: [Recipe] {
@@ -296,13 +296,13 @@ struct ModelsView: View {
 
     private var moreModels: some View {
         let link = { (title: String) in Text(.init("[\(title)](spark-pane://\(title.lowercased().filter { $0 != " " }))")) }
-        return (Text("Get more models from ") + link("TensorFold") + Text(", ") + link("vLLM") + Text(", ") + link("DGPP") + Text(", ")
+        return (Text("Get more models from ") + link("TensorFold") + Text(", ") + link("vLLM") + Text(", ")
             + link("Hugging Face") + Text(" or ") + link("ComfyUI") + Text(", or ")
             + Text(.init("[connect a custom server](spark-pane://custom)")) + Text("."))
             .font(.system(size: 13)).foregroundStyle(Color.text3).lineSpacing(5)
             .tint(.link)
             .environment(\.openURL, OpenURLAction { url in
-                let panes: [String: Pane] = ["tensorfold": .tensorfold, "vllm": .vllm, "dgpp": .dgpp, "huggingface": .huggingFace, "comfyui": .comfy]
+                let panes: [String: Pane] = ["tensorfold": .tensorfold, "vllm": .vllm, "huggingface": .huggingFace, "comfyui": .comfy]
                 selection = panes[url.host()?.lowercased() ?? ""] ?? .model(state.addRecipe())
                 return .handled
             })
@@ -516,7 +516,6 @@ extension AppState {
     func engineName(_ r: Recipe) -> String {
         if r.tensorfold != nil { return "TensorFold" }
         if r.vllm != nil { return "vLLM" }
-        if r.dgpp != nil || r.startCommand.contains("dgpp-serve") { return "DGPP" }
         let c = r.startCommand.lowercased()
         if c.contains("llama-server") { return "llama.cpp" }
         if c.contains("vllm") || c.contains("flash serve") { return "vLLM" }

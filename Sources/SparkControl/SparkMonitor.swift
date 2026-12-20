@@ -92,7 +92,6 @@ enum SparkMonitor {
         if a.contains("spark-control/unsloth/") { return "Unsloth" }
         if a.contains("tensorfold") { return "TensorFold" }
         if a.contains("vllm") { return "vLLM" }
-        if a.contains("dgpp-serve") { return "DGPP" }
         if a.contains("sglang") { return "SGLang" }
         if a.contains("llama-server") || a.contains("llama.cpp") { return "llama.cpp" }
         let first = args.split(separator: " ").first.map(String.init) ?? ""

@@ -201,8 +201,6 @@ enum TensorFold {
         /// Unsloth Studio's installed `unsloth` version (nil when it isn't installed) and whether it runs.
         var unslothVersion: String?
         var unslothRunning = false
-        /// DGPP's installed version: "" when it isn't installed, nil before the first check.
-        var dgpp: String?
         /// The managed engine has libjpeg-turbo in its lib/, so --vision serves JPEG images.
         var jpeg = false
     }
@@ -250,7 +248,7 @@ enum TensorFold {
         for m in catalog {
             s += "m \(SSH.quote(m.id)) " + m.downloads.map { SSH.quote($0.cacheName + "@" + $0.snapshot) }.joined(separator: " ") + "\n"
         }
-        return s + VLLM.statusLines + ComfyUI.statusLines + Unsloth.statusLines + DGPP.statusLines
+        return s + VLLM.statusLines + ComfyUI.statusLines + Unsloth.statusLines
     }
 
     static func parseStatus(_ output: String) -> Status {
@@ -276,8 +274,6 @@ enum TensorFold {
                 st.unslothRunning = f[2] == "running"
             case "VLLM" where f.count >= 2:
                 st.vllm = f[1]
-            case "DGPP" where f.count >= 2:
-                st.dgpp = f[1].trimmingCharacters(in: .whitespaces)
             case "FREE" where f.count >= 2:
                 st.freeBytes = Int64(f[1].trimmingCharacters(in: .whitespaces))
             case "MODEL" where f.count >= 4:

@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Fixed
+- DGPP's Install no longer fails on "missing libraries": it first installs the FFmpeg 6 libraries DGPP needs from Ubuntu's packages, asking once for the Spark password.
+
 ## [1.21.0] - 2026-12-20
 
 ### Added

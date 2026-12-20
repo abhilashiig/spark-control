@@ -1070,7 +1070,7 @@ check(DGPP.config(dq, port: 18301)?.contains(#""prefill_fp8_gemm":true"#) == tru
       "DGPP settings keep their exact numbers")
 for (name, s) in [("dgpp install", DGPP.installScript), ("dgpp remove", DGPP.removeScript), ("dgpp status", DGPP.statusLines),
                   ("dgpp download", DGPP.downloadScript(dn)), ("dgpp delete", DGPP.deleteScript(dn)),
-                  ("dgpp start", DGPP.startCommand(dq, port: 18301)), ("dgpp stop", DGPP.stopCommand(port: 18301))] {
+                  ("dgpp start", DGPP.startCommand(dq, port: 18301)), ("dgpp ffmpeg check", DGPP.ffmpegCheck), ("dgpp ffmpeg install", DGPP.ffmpegInstall), ("dgpp stop", DGPP.stopCommand(port: 18301))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }

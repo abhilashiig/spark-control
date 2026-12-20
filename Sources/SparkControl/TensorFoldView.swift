@@ -230,6 +230,21 @@ extension AppState {
         await tfRefresh()
     }
 
+    /// Whether the Spark lacks the FFmpeg libraries dgpp-serve links; nil when the Spark can't be reached.
+    func dgppNeedsFFmpeg() async -> Bool? { await tfRun(DGPP.ffmpegCheck, timeout: 30).map { $0.code != 0 } }
+
+    /// Installs them with `sudo -S`. Returns an error for the password sheet, or nil once they're in.
+    func dgppInstallFFmpeg(password: String) async -> String? {
+        guard !tfBusy else { return nil }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        event("Installing FFmpeg libraries for DGPP")
+        let res = await tfRun("sudo -S -p '' " + DGPP.ffmpegInstall, timeout: 900, stream: "DGPP", input: password)
+        event(res?.code == 0 ? "FFmpeg libraries installed" : "Installing FFmpeg libraries failed")
+        return res?.code == 0 ? nil : "Couldn't install them. Check the password, or the log on the DGPP page."
+    }
+
     func dgppRemove() async {
         guard !tfBusy else { return }
         tfBusy = true
@@ -520,6 +535,7 @@ struct DGPPView: View {
     @State private var deleting: CatalogItem?
     @State private var removing = false
     @State private var filter = CatalogFilter.all
+    @State private var askingPassword = false
 
     var body: some View {
         let items = DGPP.catalog.map(CatalogItem.dgpp)
@@ -529,15 +545,15 @@ struct DGPPView: View {
                        description: "A C++ and CUDA engine written for the GB10, tuned model by model.",
                        meta: state.route == nil ? "Spark unreachable"
                            : installed ? "v\(state.tf.dgpp ?? "") · installed by Spark Control"
-                           : "v\(DGPP.version) · 590 MB · no sudo") {
+                           : "v\(DGPP.version) · 590 MB") {
                 if state.tfBusy {
                     ProgressView().controlSize(.small)
                 } else if !installed {
-                    Button("Install") { Task { await state.dgppInstall() } }
+                    Button("Install") { Task { await install() } }
                         .buttonStyle(PillButtonStyle(filled: true, large: true)).disabled(state.route == nil || state.tf.dgpp == nil)
                 } else {
                     if state.tf.dgpp != DGPP.version {
-                        Button("Update to \(DGPP.version)") { Task { await state.dgppInstall() } }
+                        Button("Update to \(DGPP.version)") { Task { await install() } }
                             .buttonStyle(PillButtonStyle(large: true)).disabled(state.route == nil)
                     }
                     Button("Remove…") { removing = true }
@@ -558,6 +574,18 @@ struct DGPPView: View {
         } message: {
             Text("Stops DGPP models and deletes the engine. Downloaded models and models added to Spark Control stay; they start again after reinstalling.")
         }
+        .sheet(isPresented: $askingPassword) {
+            SudoPasswordSheet(title: "Install FFmpeg Libraries for DGPP", button: "Install", target: state.sshTarget ?? "", error: nil) { pw in
+                let error = await state.dgppInstallFFmpeg(password: pw)
+                if error == nil { Task { await state.dgppInstall() } }
+                return error
+            }
+        }
+    }
+
+    /// The FFmpeg libraries first when the Spark lacks them, which needs the password, then DGPP itself.
+    private func install() async {
+        if await state.dgppNeedsFFmpeg() == true { askingPassword = true } else { await state.dgppInstall() }
     }
 }
 

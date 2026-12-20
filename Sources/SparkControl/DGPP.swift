@@ -104,12 +104,21 @@ enum DGPP {
     [ -x "$N/bin/dgpp-serve" ] || fail "The release has no bin/dgpp-serve."
     (cd "$N" && sha256sum -c --quiet MANIFEST.sha256) || fail "The release's files don't match their checksums."
     if ldd "$N/bin/dgpp-serve" | grep -q 'not found'; then
-      ldd "$N/bin/dgpp-serve" | grep 'not found'; fail "dgpp-serve is missing libraries. It needs CUDA 13."
+      ldd "$N/bin/dgpp-serve" | grep 'not found'; fail "dgpp-serve is missing the libraries above."
     fi
     echo "\(version)" > "$N/VERSION"
     rm -rf "$L.old"; [ -d "$L" ] && mv "$L" "$L.old"; mkdir -p "$(dirname "$L")"; mv "$N" "$L"; rm -rf "$L.old"
     say "Installed DGPP \(version)"
     """
+
+    /// Ubuntu 24.04's FFmpeg 6 runtime, which dgpp-serve links for video input. Not on a stock Spark; apt has it.
+    static let ffmpegPackages = ["libavformat60", "libavcodec60", "libavutil58", "libswscale7"]
+    /// Exits 1 when one of the libraries is missing.
+    static let ffmpegCheck = "for l in libavformat.so.60 libavcodec.so.60 libavutil.so.58 libswscale.so.7; do "
+        + "/sbin/ldconfig -p | grep -qF \"$l \" || exit 1; done"
+    /// Run as root. A broken third-party apt source shouldn't stop it, so a failed update is ignored.
+    static let ffmpegInstall = "sh -c " + SSH.quote("echo '› Installing FFmpeg libraries'; apt-get update -qq; "
+        + "DEBIAN_FRONTEND=noninteractive apt-get install -y -q " + ffmpegPackages.joined(separator: " "))
 
     /// Downloaded models stay, as for every engine.
     static let removeScript = "rm -rf \"\(dir)\" \"\(runDir)\" && echo '› Removed DGPP'"

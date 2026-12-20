@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.21.0] - 2026-12-20
+
 ### Added
 - DGPP, a C++ and CUDA engine written for the GB10, on a page of its own. Install puts a pinned, checksummed release on the Spark (590 MB, no sudo). Its catalog lists every model DGPP officially supports on one Spark (Qwen4 35B-A3B, Qwen3.8 27B, Qwen3.8 Flash-Next, Muse Glimmer 1.5, Inkling 2 Mini, Qwen3.5 122B-A10B and more), each started with DGPP's own tuned settings. Downloads go to the shared Hugging Face cache, so a model vLLM already downloaded isn't fetched again. DGPP has no API key, so a running model answers anyone on your network who can reach its port.
 

@@ -348,14 +348,17 @@ enum VLLM {
         """
     }
 
-    static func deleteScript(_ m: Model) -> String {
+    static func deleteScript(_ m: Model) -> String { deleteScript(key: m.key, downloads: m.downloads, image: m.image) }
+
+    /// Deletes a catalog model's repos, except those already on the Spark before its first download (its `.keep`).
+    static func deleteScript(key: String, downloads: [TensorFold.Repo], image: String? = nil) -> String {
         "H=\"\(TensorFold.hubDir)\"; D=\"\(TensorFold.dataDir)\"\n" + HF.removeFunction
-            + m.downloads.map {
+            + downloads.map {
                 let n = SSH.quote($0.cacheName)
-                return "grep -qxF \(n) \"$D/\(m.key).keep\" 2>/dev/null && echo \"› Kept \"\(n)\" (it was there before)\" || hfrm \(n)\n"
+                return "grep -qxF \(n) \"$D/\(key).keep\" 2>/dev/null && echo \"› Kept \"\(n)\" (it was there before)\" || hfrm \(n)\n"
             }.joined()
-            + (m.image.map { "docker rmi \($0) >/dev/null 2>&1 && echo '› Removed its vLLM image'\n" } ?? "")
-            + "rm -f \"$D/\(m.key)\".py \"$D/\(m.key)\".ok \"$D/\(m.key)\".log \"$D/\(m.key)\".pid \"$D/\(m.key)\".keep\n"
+            + (image.map { "docker rmi \($0) >/dev/null 2>&1 && echo '› Removed its vLLM image'\n" } ?? "")
+            + "rm -f \"$D/\(key)\".py \"$D/\(key)\".ok \"$D/\(key)\".log \"$D/\(key)\".pid \"$D/\(key)\".keep\n"
     }
 
     // MARK: Serving

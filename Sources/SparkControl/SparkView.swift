@@ -363,7 +363,7 @@ private struct MemoryBreakdown: View {
     /// Engine processes in their badge colour, others in the chart slots.
     private var procs: [(name: String, bytes: Int64, color: Color)] {
         sample.processes.prefix(VizColor.series.count).enumerated().map { i, p in
-            let engine = ["TensorFold", "vLLM", "llama.cpp", "ComfyUI"].first { p.name.localizedCaseInsensitiveContains($0) }
+            let engine = ["TensorFold", "vLLM", "DGPP", "llama.cpp", "ComfyUI"].first { p.name.localizedCaseInsensitiveContains($0) }
             return (p.name, p.bytes, engine.map(EngineBadge.color) ?? VizColor.series[i])
         }
     }

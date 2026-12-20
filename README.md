@@ -34,7 +34,7 @@ your Mac, while the Spark does the heavy lifting.
 
 | On your own | With Spark Control |
 |---|---|
-| Install vLLM, TensorFold, ComfyUI and Unsloth by hand | One click each, on the Spark |
+| Install vLLM, TensorFold, DGPP, ComfyUI and Unsloth by hand | One click each, on the Spark |
 | Hunt for flags, quantizations and drafts that work on a GB10 | Models come tuned and measured on one |
 | SSH in, find the start script, remember the flags | Press ▶︎ |
 | Which model is running? On which port? | One table, one URL: `http://localhost:18080/v1` |
@@ -49,9 +49,10 @@ your Mac, while the Spark does the heavy lifting.
 
 ### 🚀 Run models
 - **One table for every model**, whatever runs it. Start, stop and switch with a click.
-- **Four engines, each installed on the Spark with one click:** **TensorFold**, **vLLM**, **llama.cpp** (pick
-  one quant of a GGUF repo on Hugging Face and download only that), and any **custom** server that speaks the OpenAI API.
-- **Models tuned for the Spark:** the TensorFold and vLLM catalogs list models tested on a GB10, each with
+- **Five engines, each installed on the Spark with one click:** **TensorFold**, **vLLM**, **DGPP** (a C++/CUDA
+  engine written for the GB10), **llama.cpp** (pick one quant of a GGUF repo on Hugging Face and download only that),
+  and any **custom** server that speaks the OpenAI API.
+- **Models tuned for the Spark:** the TensorFold, vLLM and DGPP catalogs list models tested on a GB10, each with
   the quantization, speculative decoding, context window and memory that worked best there, and notes on the
   speed measured. Download, press ▶︎, and it starts with those settings.
 - **Downloads happen on the Spark itself**, with progress in the app. Nothing big goes through your Mac.

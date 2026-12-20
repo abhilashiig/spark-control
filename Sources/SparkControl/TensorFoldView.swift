@@ -43,6 +43,9 @@ extension AppState {
         for m in VLLM.catalog where tfSizes[m.key] == nil {
             if let size = await TensorFold.downloadSize(m.downloads) { tfSizes[m.key] = size }
         }
+        for m in DGPP.catalog where tfSizes[m.key] == nil {
+            if let size = await TensorFold.downloadSize(m.downloads) { tfSizes[m.key] = size }
+        }
     }
 
     /// The version Install and Update offer: GitHub's newest stable release, or the minimum when GitHub can't be read.
@@ -82,7 +85,7 @@ extension AppState {
 
     /// Stops the serving model first when it's one of these, so nothing is deleted from under it.
     private func tfStopIfServing(_ ids: Set<String>) async {
-        for r in runningRecipes where ids.contains(r.tensorfold ?? r.vllm.map { "vllm-" + $0 } ?? "") { await stopAndWait(r) }
+        for r in runningRecipes where ids.contains(r.tensorfold ?? r.vllm.map { "vllm-" + $0 } ?? r.dgpp.map { "dgpp-" + $0 } ?? "") { await stopAndWait(r) }
     }
 
     func tfUninstall(deleteModels: Bool) async {
@@ -110,6 +113,7 @@ extension AppState {
             guard let binary = tf.engine.binary else { return }
             script = TensorFold.downloadScript(m, binary: binary)
         case .vllm(let m): script = VLLM.downloadScript(m)
+        case .dgpp(let m): script = DGPP.downloadScript(m)
         case .comfy(let m): script = ComfyUI.downloadScript(m)
         }
         event("Downloading \(i.name): " + i.sources.joined(separator: ", "))
@@ -129,6 +133,7 @@ extension AppState {
         let script = switch i {
         case .tf(let m): TensorFold.deleteScript(m)
         case .vllm(let m): VLLM.deleteScript(m)
+        case .dgpp(let m): DGPP.deleteScript(m)
         case .comfy(let m): ComfyUI.deleteScript(m)
         }
         let res = await tfRun(script, timeout: 300)
@@ -151,6 +156,7 @@ extension AppState {
         switch i {
         case .tf(let m): config.recipes.first { $0.tensorfold == m.id }?.id
         case .vllm(let m): config.recipes.first { $0.vllm == m.id }?.id
+        case .dgpp(let m): config.recipes.first { $0.dgpp == m.id }?.id
         case .comfy: nil
         }
     }
@@ -160,6 +166,7 @@ extension AppState {
         switch i {
         case .tf: return tf.engine != .none
         case .vllm(let m): return tf.vllm == "ready" || (m.image != nil && tf.vllm == "none")
+        case .dgpp: return tf.dgpp?.isEmpty == false
         case .comfy: return tf.comfyVersion != nil
         }
     }
@@ -168,6 +175,7 @@ extension AppState {
         switch i {
         case .tf(let m): return await tfAddRecipe(m)
         case .vllm(let m): return await vllmAddRecipe(m)
+        case .dgpp(let m): return dgppAddRecipe(m)
         case .comfy: return nil
         }
     }
@@ -207,6 +215,29 @@ extension AppState {
         await tfStopIfServing(Set(VLLM.catalog.map(\.key)))
         let res = await tfRun(VLLM.removeScript(keeping: config.recipes.map(\.startCommand)), timeout: 300, stream: "vLLM")
         event(res?.code == 0 ? "vLLM removed" : "Removing vLLM failed")
+        await tfRefresh()
+    }
+
+    func dgppInstall() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        event("Installing DGPP \(DGPP.version) on the Spark")
+        let res = await tfRun(DGPP.installScript, timeout: 900, stream: "DGPP")
+        event(res?.code == 0 ? "DGPP \(DGPP.version) installed" + (runningRecipes.contains { $0.dgpp != nil } ? "; running models switch to it when restarted" : "")
+                             : "Installing DGPP failed")
+        await tfRefresh()
+    }
+
+    func dgppRemove() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        await tfStopIfServing(Set(DGPP.catalog.map(\.key)))
+        let res = await tfRun(DGPP.removeScript, timeout: 120, stream: "DGPP")
+        event(res?.code == 0 ? "DGPP removed" : "Removing DGPP failed")
         await tfRefresh()
     }
 
@@ -388,6 +419,28 @@ extension AppState {
         return r.id
     }
 
+    /// A DGPP model on a port of its own. The gateway sends the template's served name, which stays as DGPP published it.
+    func dgppAddRecipe(_ m: DGPP.Model) -> UUID? {
+        guard let device = config.device else { return nil }
+        let taken = { (x: String) in self.config.recipes.contains { $0.answers(to: x) } }
+        let base = taken(m.name) ? "\(m.name) (DGPP)" : m.name
+        let name = ([base] + (2...9).map { "\(base) \($0)" }).first { !taken($0) } ?? base
+        let port = freePort(from: device.backendPort)
+        var r = Recipe(name: name, startCommand: DGPP.startCommand(m, port: port), stopCommand: DGPP.stopCommand(port: port),
+                       upstreamModel: m.served)
+        r.port = port
+        // The first start reads the whole checkpoint and builds CUDA graphs.
+        r.timeout = 1800
+        r.dgpp = m.id
+        r.images = m.images
+        // An estimate; marked measured so the first start replaces it with what it really takes.
+        r.memoryGB = tfSizes[m.key].map(DGPP.memoryGB)
+        r.memoryMeasured = true
+        r.freezeAPI(among: config.recipes)
+        config.recipes.append(r)
+        return r.id
+    }
+
     /// Adds the model to Spark Control, serving on the Spark's default port with the shared API key.
     func tfAddRecipe(_ m: TensorFold.Model) async -> UUID? {
         guard let binary = tf.engine.binary, let device = config.device, let key = await sparkAPIKey() else { return nil }
@@ -457,6 +510,53 @@ struct VLLMView: View {
             Button("Remove", role: .destructive) { Task { await state.vllmRemove() } }
         } message: {
             Text("Deletes the vLLM image (about 26 GB). Downloaded models and models added to Spark Control stay; they start again after reinstalling.")
+        }
+    }
+}
+
+struct DGPPView: View {
+    @Environment(AppState.self) private var state
+    @Binding var selection: Pane?
+    @State private var deleting: CatalogItem?
+    @State private var removing = false
+    @State private var filter = CatalogFilter.all
+
+    var body: some View {
+        let items = DGPP.catalog.map(CatalogItem.dgpp)
+        let installed = state.tf.dgpp?.isEmpty == false
+        VStack(alignment: .leading, spacing: 0) {
+            EngineHero(symbol: "bolt", title: "DGPP",
+                       description: "A C++ and CUDA engine written for the GB10, tuned model by model.",
+                       meta: state.route == nil ? "Spark unreachable"
+                           : installed ? "v\(state.tf.dgpp ?? "") · installed by Spark Control"
+                           : "v\(DGPP.version) · 590 MB · no sudo") {
+                if state.tfBusy {
+                    ProgressView().controlSize(.small)
+                } else if !installed {
+                    Button("Install") { Task { await state.dgppInstall() } }
+                        .buttonStyle(PillButtonStyle(filled: true, large: true)).disabled(state.route == nil || state.tf.dgpp == nil)
+                } else {
+                    if state.tf.dgpp != DGPP.version {
+                        Button("Update to \(DGPP.version)") { Task { await state.dgppInstall() } }
+                            .buttonStyle(PillButtonStyle(large: true)).disabled(state.route == nil)
+                    }
+                    Button("Remove…") { removing = true }
+                        .buttonStyle(PillButtonStyle(large: true, tint: .danger)).disabled(state.route == nil)
+                }
+            } log: {}
+            CatalogSection("Models for DGPP",
+                           state.catalogSummary(items) + " · Downloads are shared with vLLM and TensorFold") {
+                ForEach(items.filter { filter.keeps($0, state) }) { ModelRow(item: $0, selection: $selection, deleting: $deleting) }
+            } trailing: {
+                Segments(selection: $filter, options: CatalogFilter.allCases.map { ($0, $0.rawValue) })
+            }
+            CatalogFootnote("DGPP has no API key: a running model answers anyone on your network who can reach its port.")
+        }
+        .catalogPage("DGPP", deleting: $deleting)
+        .confirmationDialog("Remove DGPP from the Spark?", isPresented: $removing) {
+            Button("Remove", role: .destructive) { Task { await state.dgppRemove() } }
+        } message: {
+            Text("Stops DGPP models and deletes the engine. Downloaded models and models added to Spark Control stay; they start again after reinstalling.")
         }
     }
 }
@@ -749,13 +849,14 @@ private struct EngineRow: View {
 
 /// A model from either engine's catalog. Download records are keyed so the two never clash.
 enum CatalogItem: Hashable, Identifiable {
-    case tf(TensorFold.Model), vllm(VLLM.Model), comfy(ComfyUI.Model)
+    case tf(TensorFold.Model), vllm(VLLM.Model), dgpp(DGPP.Model), comfy(ComfyUI.Model)
 
     var id: String { key }
     var key: String {
         switch self {
         case .tf(let m): m.id
         case .vllm(let m): m.key
+        case .dgpp(let m): m.key
         case .comfy(let m): m.key
         }
     }
@@ -763,6 +864,7 @@ enum CatalogItem: Hashable, Identifiable {
         switch self {
         case .tf(let m): m.name
         case .vllm(let m): m.name
+        case .dgpp(let m): m.name
         case .comfy(let m): m.name
         }
     }
@@ -770,6 +872,7 @@ enum CatalogItem: Hashable, Identifiable {
         switch self {
         case .tf(let m): m.note
         case .vllm(let m): m.note
+        case .dgpp(let m): m.note
         case .comfy(let m): m.note
         }
     }
@@ -777,6 +880,7 @@ enum CatalogItem: Hashable, Identifiable {
         switch self {
         case .tf: "TensorFold"
         case .vllm: "vLLM"
+        case .dgpp: "DGPP"
         case .comfy: "ComfyUI"
         }
     }
@@ -787,6 +891,7 @@ enum CatalogItem: Hashable, Identifiable {
         switch self {
         case .tf(let m): m.downloads.map(\.id)
         case .vllm(let m): m.downloads.map(\.id)
+        case .dgpp(let m): m.downloads.map(\.id)
         case .comfy(let m): m.files.map { ($0.path as NSString).lastPathComponent }
         }
     }
@@ -890,6 +995,10 @@ struct ModelRow: View {
             if item.note.lowercased().contains("image") { t.append("Vision") }
             if text.contains(#/-a\d+(\.\d+)?b/#) { t.append("MoE") }
             t.append(m.drafter == nil ? "MTP" : "MTP drafter")
+        case .dgpp(let m):
+            if m.images { t.append("Vision") }
+            if text.contains(#/-a\d+(\.\d+)?b/#) { t.append("MoE") }
+            if m.drafter != nil { t.append("DFlash2") } else if m.template.contains(#""mtp":true"#) { t.append("MTP") }
         case .comfy:
             t.append("Image")
         }
@@ -1175,6 +1284,7 @@ enum CatalogFilter: String, CaseIterable, Hashable {
             switch i {
             case .tf(let m): m.flags.contains("--vision")
             case .vllm: i.note.lowercased().contains("image")
+            case .dgpp(let m): m.images
             case .comfy: true
             }
         }

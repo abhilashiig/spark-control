@@ -175,7 +175,7 @@ extension AppState {
         switch i {
         case .tf(let m): return await tfAddRecipe(m)
         case .vllm(let m): return await vllmAddRecipe(m)
-        case .dgpp(let m): return dgppAddRecipe(m)
+        case .dgpp(let m): return await dgppAddRecipe(m)
         case .comfy: return nil
         }
     }
@@ -435,7 +435,7 @@ extension AppState {
     }
 
     /// A DGPP model on a port of its own. The gateway sends the template's served name, which stays as DGPP published it.
-    func dgppAddRecipe(_ m: DGPP.Model) -> UUID? {
+    func dgppAddRecipe(_ m: DGPP.Model) async -> UUID? {
         guard let device = config.device else { return nil }
         let taken = { (x: String) in self.config.recipes.contains { $0.answers(to: x) } }
         let base = taken(m.name) ? "\(m.name) (DGPP)" : m.name
@@ -448,9 +448,11 @@ extension AppState {
         r.timeout = 1800
         r.dgpp = m.id
         r.images = m.images
-        // An estimate; marked measured so the first start replaces it with what it really takes.
-        r.memoryGB = tfSizes[m.key].map(DGPP.memoryGB)
-        r.memoryMeasured = true
+        // DGPP's own plan for these settings. Without one, the first start measures it.
+        let plan = await tfRun(DGPP.planScript(m, port: port), timeout: 330).map { DGPP.plan($0.output) }
+        r.memoryGB = plan?.memoryGB
+        r.memoryMeasured = plan?.memoryGB == nil
+        r.context = plan?.context
         r.freezeAPI(among: config.recipes)
         config.recipes.append(r)
         return r.id

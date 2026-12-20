@@ -1070,7 +1070,7 @@ check(DGPP.config(dq, port: 18301)?.contains(#""prefill_fp8_gemm":true"#) == tru
       "DGPP settings keep their exact numbers")
 for (name, s) in [("dgpp install", DGPP.installScript), ("dgpp remove", DGPP.removeScript), ("dgpp status", DGPP.statusLines),
                   ("dgpp download", DGPP.downloadScript(dn)), ("dgpp delete", DGPP.deleteScript(dn)),
-                  ("dgpp start", DGPP.startCommand(dq, port: 18301)), ("dgpp ffmpeg check", DGPP.ffmpegCheck), ("dgpp ffmpeg install", DGPP.ffmpegInstall), ("dgpp stop", DGPP.stopCommand(port: 18301))] {
+                  ("dgpp start", DGPP.startCommand(dq, port: 18301)), ("dgpp plan", DGPP.planScript(dq, port: 18301)), ("dgpp ffmpeg check", DGPP.ffmpegCheck), ("dgpp ffmpeg install", DGPP.ffmpegInstall), ("dgpp stop", DGPP.stopCommand(port: 18301))] {
     let (code, out) = bash(s, syntaxOnly: true)
     check(code == 0, "\(name) script parses: \(out)")
 }
@@ -1081,6 +1081,12 @@ check(bash("printf '%s\\n' \(SSH.quote(dgppArgs)) | grep -qE \(SSH.quote(dgppPat
       && bash("printf '%s\\n' \(SSH.quote(dgppArgs.replacingOccurrences(of: "18301", with: "18302"))) | grep -qE \(SSH.quote(dgppPat))").0 != 0
       && DGPP.startCommand(dq, port: 18301).contains("--config \"$HOME/.local/share/spark-control/dgpp-run/18301.json\""),
       "DGPP stop finds the server started on its port and no other")
+let dgppPlan = DGPP.plan("""
+2026-12-20 04:34:56.947 INFO  serve: request context limit 524288 tokens — the lesser of the 1048576-token positional ceiling (the checkpoint's own rope) and the 524288-token K/V pool (engine.kv_capacity 524288); one request may reach the limit, the pool is what seats them all
+2026-12-20 04:34:57.272 INFO  rank 0: memory plan total 61.73 GiB (60.19 GiB device + 1.54 GiB pinned) + 0.83 GiB of driver page records against 62.72 GiB available, which leaves 0.16 GiB (reserve asked: 0.00 GiB; device free 58.45 GiB of 121.63 GiB, host available 62.72 GiB)
+""")
+check(dgppPlan.memoryGB == 70 && dgppPlan.context == 524_288 && DGPP.plan("error").memoryGB == nil,
+      "DGPP's memory plan gives memory (plan + page records, 2 GB spare) and the request context limit; got \(dgppPlan)")
 check(TensorFold.parseStatus("DGPP|0.4.10\n").dgpp == "0.4.10" && TensorFold.parseStatus("DGPP|\n").dgpp == "" && TensorFold.parseStatus("").dgpp == nil,
       "DGPP status: version, not installed, not checked")
 var dgppRecipe = Recipe(name: "D", startCommand: "x", stopCommand: "")

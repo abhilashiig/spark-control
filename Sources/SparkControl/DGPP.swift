@@ -153,8 +153,10 @@ enum DGPP {
     /// The template with its HTTP settings swapped for this model's port. Every other byte stays as published: DGPP
     /// rejects unknown keys and wrong types, and re-encoding would turn 130.0 into 130.
     static func config(_ m: Model, port: Int) -> String? {
-        Transform.rebuild(Data(m.template.utf8), ["http": ["bind_host": "0.0.0.0", "port": port]], changed: ["http"])
-            .map { String(decoding: $0, as: UTF8.self) }
+        let b = [UInt8](m.template.utf8)
+        guard let members = Transform.topLevelMembers(b) else { return nil }
+        let kept = members.filter { $0.key != "http" }.map { "\"\($0.key)\":" + String(decoding: b[$0.value], as: UTF8.self) }
+        return "{" + (kept + [#""http":{"bind_host":"0.0.0.0","port":\#(port)}"#]).joined(separator: ",") + "}"
     }
 
     /// Writes the settings, then runs in the foreground so the log reaches Logs and a crash fails the start.
@@ -171,7 +173,21 @@ enum DGPP {
         return "pkill -INT -f '\(pat)'; for i in $(seq 60); do pgrep -f '\(pat)' >/dev/null || exit 0; sleep 1; done; pkill -KILL -f '\(pat)'"
     }
 
-    /// ponytail: download size plus 15%, and 20 GB for the KV pool, activations and CUDA graphs. A rough start for
-    /// `makeRoom`; the first start measures the real figure, and DGPP itself refuses to start when its plan doesn't fit.
-    static func memoryGB(bytes: Int64) -> Double { (Double(bytes) / 1e9 * 1.15 + 20).rounded(.up) }
+    /// Runs DGPP's start-up memory check on the model's settings without loading it (`--memory-plan`), printing the
+    /// lines `plan` reads. Download size says little: an mmap'ed n-gram table (54 GB in Qwen3.8 Flash-Next) never
+    /// takes memory.
+    static func planScript(_ m: Model, port: Int) -> String {
+        "F=$(mktemp) && printf '%s\\n' \(SSH.quote(config(m, port: port) ?? m.template)) > \"$F\" && "
+            + "HF_HUB_CACHE=\"\(TensorFold.hubDir)\" timeout 300 \"\(server)\" --config \"$F\" --memory-plan 2>&1 "
+            + "| grep -E 'memory plan total|request context limit'; rm -f \"$F\""
+    }
+
+    /// The memory the plan allocates plus the driver's page records, in GB with 2 GB spare, and the longest request
+    /// (the lesser of the model's positional limit and its KV pool).
+    static func plan(_ log: String) -> (memoryGB: Double?, context: Int?) {
+        let mem = log.firstMatch(of: #/memory plan total ([0-9.]+) GiB.*?\+ ([0-9.]+) GiB of driver page records/#)
+            .flatMap { m in Double(m.1).flatMap { a in Double(m.2).map { ((a + $0) * 1.073741824 + 2).rounded(.up) } } }
+        let ctx = log.firstMatch(of: #/request context limit ([0-9]+) tokens/#).flatMap { Int($0.1) }
+        return (mem, ctx)
+    }
 }

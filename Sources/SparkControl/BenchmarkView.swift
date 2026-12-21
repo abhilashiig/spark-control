@@ -150,7 +150,7 @@ struct BenchmarkSection: View {
                     .disabled(!recipe.enabled || recipe.startCommand.isEmpty || state.route == nil || state.isBusy)
                 }
             }
-            if let result, !running, let weights = result.weights {
+            if let result, !running, let weights = Self.weights(result, recipe) {
                 HStack(spacing: 8) {
                     Text("Weights").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
                     Text(weights).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.text2)
@@ -187,7 +187,7 @@ struct BenchmarkSection: View {
     /// Renders the result as a 2× PNG and asks where to save it, ready to share.
     @MainActor private func exportImage(_ result: Benchmark.Result) {
         // In the app's light or dark look: ImageRenderer doesn't inherit it and would always draw light.
-        let renderer = ImageRenderer(content: BenchmarkShareCard(recipe: recipe, result: result, weights: result.weights)
+        let renderer = ImageRenderer(content: BenchmarkShareCard(recipe: recipe, result: result, weights: Self.weights(result, recipe))
             .environment(\.colorScheme, colorScheme))
         renderer.scale = 2
         guard let image = renderer.cgImage,
@@ -201,6 +201,11 @@ struct BenchmarkSection: View {
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do { try png.write(to: url, options: .atomic) } catch { problem = error.localizedDescription }
+    }
+
+    /// Runs saved before weights were recorded fall back to the recipe's: a catalog model's checkpoint is fixed by its entry.
+    private static func weights(_ result: Benchmark.Result, _ recipe: Recipe) -> String? {
+        result.weights ?? Benchmark.weightsDescription(for: recipe)
     }
 
     private static func fileName(recipe: Recipe, result: Benchmark.Result) -> String {

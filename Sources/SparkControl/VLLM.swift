@@ -123,11 +123,16 @@ enum VLLM {
     /// An NVFP4 copy of the drafter's output layer, read on every draft step.
     static let qwen4FastSpec = qwen4Spec + #","draft_lm_head_quantization":"nvfp4""#
     static let qwen4Flags = ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"]
-    /// Lifts MTP's 2048-token prefill cap.
+    static let museParsers = ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"]
+    static let musePatch = Patch(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
+                                 sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
+                                 path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py")
     static let museFastSpec = #""method":"dflash","attention_backend":"TRITON_ATTN""#
     static let museFast = [#"--limit-mm-per-prompt '{"video":0}'"#,
                            #"--kernel-config '{"linear_backend_per_quant":{"nvfp4_w4a4":"flashinfer_cudnn","nvfp4_w4a16":"humming"}}'"#,
                            "--performance-mode interactivity", "--kv-cache-dtype fp8", "--max-num-batched-tokens 16384"]
+    static let museOG = ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"]
+    /// Lifts MTP's 2048-token prefill cap.
     static let bigPrefill = ["--max-num-batched-tokens", "16384"]
     /// The BF16 GDN, shared-expert and attention projections quantized to FP8 per channel at load, and the 20.5 GB
     /// N-gram table left on disk (page cache) instead of in vLLM's memory.
@@ -249,17 +254,30 @@ enum VLLM {
         Model(id: "muse-glimmer-1.5-30b", name: "Muse Glimmer 1.5 30B",
               repo: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4", revision: "10be8b0abc62ea899ac715f7d9ad29517b203604"),
               drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
-              patch: .init(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
-                           sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
-                           path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py"),
+              patch: musePatch,
               suggested: 15, spec: museFastSpec, fixedDrafts: true,
-              parsers: ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"],
+              parsers: museParsers,
               flags: museFast,
               window: 1_048_576, memoryGB: 54, baseGB: 31.5, kvGBPerMillion: 7.6,
               note: "Meta's dense 30B with images, NVFP4, DFlash-2 drafts and a 1M-token window. Yap takes images but not video. Runs with the model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced.",
               modes: [
-                .init(mode: .og, spec: #""method":"dflash""#, flags: ["--kv-cache-dtype fp8", "--max-num-batched-tokens 8192"],
+                .init(mode: .og, spec: #""method":"dflash""#, flags: museOG,
                       memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6),
+              ]),
+        // Blackfrost's derisked (DWM, refusals removed) ModelOpt 0.48 MIXED_PRECISION build: NVFP4 MLPs, FP8 attention,
+        // BF16 embeddings/lm_head/vision (~23.58 GiB weights, ~2 GiB more than Meta's NVFP4). Shares the DFlash-2
+        // drafter and patched muse_glimmer.py; memory estimated at 58 GB (unmeasured on a GB10).
+        Model(id: "muse-glimmer-1.5-30b-derisked", name: "Muse Glimmer 1.5 30B Derisked",
+              repo: .init(id: "Blackfrost-Research/Muse-Glimmer-1.5-30B-DERISKED-NVFP4", revision: "19405e396fc33acbbc9a9447ec632b2ad8e357dd"),
+              drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
+              patch: musePatch,
+              suggested: 15, spec: museFastSpec, fixedDrafts: true,
+              parsers: museParsers,
+              flags: museFast,
+              window: 1_048_576, memoryGB: 58,
+              note: "Blackfrost's derisked (refusals removed) ModelOpt NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts and a 1M-token window. Shares the drafter with stock Muse Glimmer 1.5. Yap takes images but not video. Runs with the patched model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced.",
+              modes: [
+                .init(mode: .og, spec: #""method":"dflash""#, flags: museOG, memoryGB: 58),
               ]),
     ]
 

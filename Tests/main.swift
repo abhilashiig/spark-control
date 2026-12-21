@@ -577,6 +577,16 @@ check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\"
       && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
       && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
       "Muse Glimmer mounts its patched model file; other models don't")
+let vmd = VLLM.model("muse-glimmer-1.5-30b-derisked")!, vmdStart = VLLM.startCommand(vmd, port: 1, name: "md")
+let vmdOG = VLLM.startCommand(vmd.tuned(.og), port: 1, name: "md")
+check(vmdStart.contains("Blackfrost-Research/Muse-Glimmer-1.5-30B-DERISKED-NVFP4 --revision " + vmd.repo.revision!)
+      && vmdStart.contains("vllm-muse-glimmer-1.5-30b-derisked.py:" + vmd.patch!.path + ":ro\" " + VLLM.image)
+      && vmdStart.contains(#""model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15"#)
+      && vmd.modeChoices == [.yap, .og] && VLLM.downloadScript(vmd).contains(vmd.patch!.sha256)
+      && VLLM.deleteScript(vmd).contains("vllm-muse-glimmer-1.5-30b-derisked\".py")
+      && words(VLLM.withMode(VLLM.withMode(vmdOG, from: .og, to: .yap, model: vmd), from: .yap, to: .og, model: vmd)) == words(vmdOG)
+      && bash(vmdStart, syntaxOnly: true).0 == 0 && bash(vmdOG, syntaxOnly: true).0 == 0,
+      "Muse Glimmer Derisked serves Blackfrost's NVFP4 checkpoint with its own patch file, DFlash-2 drafter, and Yap/OG modes")
 let vmOG = VLLM.startCommand(vm.tuned(.og), port: 1, name: "m")
 let vmLoreSaved = vmStart.replacingOccurrences(of: " --kv-cache-dtype fp8", with: "") + " --attention-backend FLASHINFER"
 var vmLore = Recipe(name: "m", startCommand: vmLoreSaved, stopCommand: ""); vmLore.vllm = vm.id; vmLore.mode = .lore

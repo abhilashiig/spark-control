@@ -98,6 +98,8 @@ struct BenchmarkSection: View {
     let recipe: Recipe
     @State private var shown: String?
     @State private var showDetails = false
+    @State private var problem: String?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let runs = state.benchResults[recipe.id] ?? []
@@ -135,9 +137,8 @@ struct BenchmarkSection: View {
                 } else {
                     if let result {
                         Button { exportImage(result) } label: {
-                            Label("Export PNG", systemImage: "square.and.arrow.up")
+                            Label("Export PNG", systemImage: "square.and.arrow.down")
                         }
-                        .help("Save this result as a PNG image to share.")
                     }
                     Button {
                         shown = nil
@@ -149,7 +150,7 @@ struct BenchmarkSection: View {
                     .disabled(!recipe.enabled || recipe.startCommand.isEmpty || state.route == nil || state.isBusy)
                 }
             }
-            if let result, !running, let weights = result.weights ?? Benchmark.weightsDescription(for: recipe) {
+            if let result, !running, let weights = result.weights {
                 HStack(spacing: 8) {
                     Text("Weights").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
                     Text(weights).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.text2)
@@ -170,6 +171,11 @@ struct BenchmarkSection: View {
             Text("Starts the model if needed. Other models can't start until it finishes.")
                 .font(.system(size: 12)).foregroundStyle(Color.text2)
         }
+        .alert("Couldn't Save Image", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") { problem = nil }
+        } message: {
+            Text(problem ?? "")
+        }
     }
 
     static func date(_ iso: String) -> String {
@@ -180,25 +186,21 @@ struct BenchmarkSection: View {
 
     /// Renders the result as a 2× PNG and asks where to save it, ready to share.
     @MainActor private func exportImage(_ result: Benchmark.Result) {
-        let weights = result.weights ?? Benchmark.weightsDescription(for: recipe)
-        let renderer = ImageRenderer(content: BenchmarkShareCard(recipe: recipe, result: result, weights: weights))
-        var png: Data?
-        renderer.render(rasterizationScale: 2) { size, draw in
-            guard let cg = CGContext(data: nil, width: max(1, Int(size.width * 2)), height: max(1, Int(size.height * 2)),
-                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-            cg.scaleBy(x: 2, y: 2)
-            draw(cg)
-            guard let image = cg.makeImage() else { return }
-            png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        // In the app's light or dark look: ImageRenderer doesn't inherit it and would always draw light.
+        let renderer = ImageRenderer(content: BenchmarkShareCard(recipe: recipe, result: result, weights: result.weights)
+            .environment(\.colorScheme, colorScheme))
+        renderer.scale = 2
+        guard let image = renderer.cgImage,
+              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            problem = "The image couldn't be drawn."
+            return
         }
-        guard let png else { NSSound.beep(); return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = Self.fileName(recipe: recipe, result: result)
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try png.write(to: url, options: .atomic) } catch { NSSound.beep() }
+        do { try png.write(to: url, options: .atomic) } catch { problem = error.localizedDescription }
     }
 
     private static func fileName(recipe: Recipe, result: Benchmark.Result) -> String {

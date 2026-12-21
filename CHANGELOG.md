@@ -5,6 +5,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+## [1.21.2] - 2026-12-21
+
 ### Added
 - Benchmark: the result now shows the weights it was measured with (the checkpoint, naming its quantization), and an Export PNG button saves the result — headline numbers, charts and tables — as an image to share.
 

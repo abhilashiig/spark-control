@@ -5,6 +5,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ## [Unreleased]
 
+### Added
+- Benchmark: the result now shows the weights it was measured with (the checkpoint, naming its quantization), and an Export PNG button saves the result — headline numbers, charts and tables — as an image to share.
+
 ### Removed
 - DGPP. Models added from its catalog stay in the Models list but no longer start: delete them there. Downloaded weights stay on the Spark.
 

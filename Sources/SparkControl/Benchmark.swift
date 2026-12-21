@@ -38,6 +38,21 @@ enum Benchmark {
         var batchPp: Int?
         /// The mode the model ran in, for models with modes.
         var mode: VLLM.Mode?
+        /// The weights the run used (catalog checkpoint, else the backend model id), captured when it finished.
+        /// nil on runs saved before this was recorded.
+        var weights: String?
+    }
+
+    /// The weights a run against `recipe` uses: the catalog checkpoint (its id names the quantization,
+    /// e.g. `nvidia/Qwen3.8-27B-NVFP4`), else the backend model id. nil when the recipe names neither.
+    static func weightsDescription(for recipe: Recipe) -> String? {
+        if let v = recipe.vllm, let m = VLLM.model(v) {
+            // A switched-on LoRA adapter is part of the weights that were measured.
+            if let a = m.adapter, VLLM.adapterOn(recipe.startCommand) { return "\(a.id) + \(m.repo.id)" }
+            return m.repo.id
+        }
+        if let t = recipe.tensorfold, let m = TensorFold.model(t) { return m.repo.id }
+        return recipe.upstreamModel.isEmpty ? nil : recipe.upstreamModel
     }
 
     static let marker = "__SPARK_BENCH_RESULT__"

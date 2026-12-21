@@ -468,6 +468,14 @@ let bench = Benchmark.parse(benchLine)
 check(bench?.single.count == 2 && bench?.single[0].ppTps == 3640 && bench?.single[1].error == "HTTP 400: too long"
       && bench?.batch.first?.speedup == 1 && bench?.skipped == [200000] && bench?.context == 131072, "benchmark result parses")
 check(Benchmark.parse("pp32768/tg128 …") == nil, "ordinary output lines aren't results")
+check(Benchmark.weightsDescription(for: Recipe(name: "Qwen3.8 27B", startCommand: "", stopCommand: "", vllm: "qwen3.8-27b")) == "nvidia/Qwen3.8-27B-NVFP4"
+      && Benchmark.weightsDescription(for: Recipe(name: "Qwen3.8 27B", startCommand: "", stopCommand: "", tensorfold: "qwen3.8-27b")) == "TensorFold/Qwen3.8-27B-MLX-4bit"
+      && Benchmark.weightsDescription(for: Recipe(name: "Laguna", startCommand: "", stopCommand: "", upstreamModel: "hf.co/mradermacher/Laguna-S-2.1-Uncensored-i1-GGUF:i1-Q4_K_M")) == "hf.co/mradermacher/Laguna-S-2.1-Uncensored-i1-GGUF:i1-Q4_K_M"
+      && Benchmark.weightsDescription(for: Recipe(name: "Custom", startCommand: "", stopCommand: "")) == nil,
+      "benchmark weights name the catalog checkpoint, else the backend model id")
+let runJSONWithWeights = #"{"model":"m","started":"2026-12-05T00:00:00","exactSizing":true,"single":[],"batch":[],"weights":"nvidia/Qwen3.8-27B-NVFP4"}"#
+check((try? JSONDecoder().decode(Benchmark.Result.self, from: Data(runJSONWithWeights.utf8)))?.weights == "nvidia/Qwen3.8-27B-NVFP4",
+      "benchmark runs load with their recorded weights")
 let launch = Benchmark.launchScript(port: 18300, model: "qwen3.6-35b-a3b", keyExpr: "\"$(cat \"$HOME/k\")\"")
 check(bash(launch, syntaxOnly: true).0 == 0 && launch.contains("--model 'qwen3.6-35b-a3b'") && launch.contains("\nSPARK_BENCH_PY\n"), "benchmark launch script parses")
 check(!Benchmark.launchScript(port: 1, model: "", keyExpr: nil).contains(":1 --model"), "no --model when the backend id is unknown")

@@ -1,5 +1,7 @@
+import AppKit
 import Charts
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: Running
 
@@ -62,6 +64,8 @@ extension AppState {
         var run = result
         // What the running server started in. Unknown only if the app relaunched while it ran: then its saved mode.
         run.mode = startedModes[r.id] ?? r.mode
+        // Capture the weights now: the recipe (mode, checkpoint) can change before the run is viewed or shared.
+        run.weights = Benchmark.weightsDescription(for: r)
         benchResults[r.id, default: []].append(run)
         benchResults[r.id] = Array(benchResults[r.id]!.suffix(10))
         bench?.lines = []  // the results show it; only a failed run's log stays up
@@ -129,6 +133,12 @@ struct BenchmarkSection: View {
                 if running {
                     Button("Cancel") { state.cancelBenchmark() }.disabled(mine?.pid == nil)
                 } else {
+                    if let result {
+                        Button { exportImage(result) } label: {
+                            Label("Export PNG", systemImage: "square.and.arrow.up")
+                        }
+                        .help("Save this result as a PNG image to share.")
+                    }
                     Button {
                         shown = nil
                         Task { await state.runBenchmark(recipe) }
@@ -137,6 +147,13 @@ struct BenchmarkSection: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!recipe.enabled || recipe.startCommand.isEmpty || state.route == nil || state.isBusy)
+                }
+            }
+            if let result, !running, let weights = result.weights ?? Benchmark.weightsDescription(for: recipe) {
+                HStack(spacing: 8) {
+                    Text("Weights").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
+                    Text(weights).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.text2)
+                        .textSelection(.enabled).lineLimit(1).truncationMode(.middle)
                 }
             }
             if let result, !running {
@@ -159,6 +176,87 @@ struct BenchmarkSection: View {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         return f.date(from: iso)?.formatted(date: .abbreviated, time: .shortened) ?? iso
+    }
+
+    /// Renders the result as a 2× PNG and asks where to save it, ready to share.
+    @MainActor private func exportImage(_ result: Benchmark.Result) {
+        let weights = result.weights ?? Benchmark.weightsDescription(for: recipe)
+        let renderer = ImageRenderer(content: BenchmarkShareCard(recipe: recipe, result: result, weights: weights))
+        var png: Data?
+        renderer.render(rasterizationScale: 2) { size, draw in
+            guard let cg = CGContext(data: nil, width: max(1, Int(size.width * 2)), height: max(1, Int(size.height * 2)),
+                                     bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            cg.scaleBy(x: 2, y: 2)
+            draw(cg)
+            guard let image = cg.makeImage() else { return }
+            png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        }
+        guard let png else { NSSound.beep(); return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.png]
+        panel.nameFieldStringValue = Self.fileName(recipe: recipe, result: result)
+        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try png.write(to: url, options: .atomic) } catch { NSSound.beep() }
+    }
+
+    private static func fileName(recipe: Recipe, result: Benchmark.Result) -> String {
+        let slug = recipe.name.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: "-")
+        var stamp = "result"
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        if let d = f.date(from: result.started) {
+            let g = DateFormatter(); g.dateFormat = "yyyyMMdd-HHmm"; stamp = g.string(from: d)
+        }
+        return "benchmark-\(slug.isEmpty ? "model" : slug)-\(stamp).png"
+    }
+}
+
+/// The shareable card: headline, charts and the full tables on a fixed width, so the PNG reads
+/// the same whatever width the Benchmark tab was showing in.
+struct BenchmarkShareCard: View {
+    let recipe: Recipe
+    let result: Benchmark.Result
+    let weights: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("BENCHMARK  ·  GB10").font(.system(size: 11, weight: .bold)).tracking(1.4).foregroundStyle(Color.brand)
+            Text(recipe.name.isEmpty ? result.model : recipe.name)
+                .font(.system(size: 28, weight: .bold)).tracking(-0.5).foregroundStyle(Color.text)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(BenchmarkSection.date(result.started))
+                    if let m = result.mode { ModePill(mode: m) }
+                    if let c = result.context {
+                        Text(c >= 1_048_576 && c % 1_048_576 == 0 ? "\(c / 1_048_576)M context" : "\(c / 1024)k context")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Color.text2.opacity(0.15), in: Capsule())
+                    }
+                }
+                .font(.system(size: 12)).foregroundStyle(Color.text2)
+                if let weights {
+                    HStack(spacing: 8) {
+                        Text("Weights").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
+                        Text(weights).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.text2).textSelection(.enabled)
+                    }
+                }
+                if !result.model.isEmpty, result.model != weights {
+                    HStack(spacing: 8) {
+                        Text("Model").font(.system(size: 11, weight: .semibold)).foregroundStyle(Color.text3)
+                        Text(result.model).font(.system(size: 12, design: .monospaced)).foregroundStyle(Color.text2).textSelection(.enabled)
+                    }
+                }
+            }
+            Headline(result: result)
+            Charts(result: result)
+            ResultTables(result: result)
+            Text("Spark Control · DGX Spark (GB10)").font(.system(size: 11)).foregroundStyle(Color.text3)
+        }
+        .padding(28)
+        .frame(width: 860, alignment: .leading)
+        .background(Color.pageBackground)
     }
 }
 

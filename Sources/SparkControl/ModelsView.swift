@@ -434,8 +434,7 @@ struct ModelsView: View {
             case .yarn(let f): "YaRN ×\(f)"
             }
         }
-        if let m = VLLM.model(r.vllm) { return Self.tokens(VLLM.context(of: r.startCommand) ?? m.window) }
-        return "—"
+        return r.contextWindow.map(Self.tokens) ?? "—"
     }
 
     private func drafts(_ r: Recipe) -> String {

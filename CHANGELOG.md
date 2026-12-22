@@ -8,6 +8,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ### Added
 - vLLM: Muse Glimmer 1.5 30B Derisked (Blackfrost's derisked NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts, 1M-token window, and Yap/OG modes).
 
+### Fixed
+- Models: the Context column shows custom models' context window (from `--max-model-len` in the start command, or the Context Window set on the model's page) instead of a dash.
+
 ## [1.21.2] - 2026-12-21
 
 ### Added

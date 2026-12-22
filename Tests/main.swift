@@ -1605,4 +1605,10 @@ let favRound = try! JSONDecoder().decode(Recipe.self, from: JSONEncoder().encode
 check(favs.favoritesFirst.map(\.name) == ["d", "b", "a", "c"] && favRound.favorite == favs[3].favorite,
       "favourites list first, the latest first, and are saved")
 
+// The gateway resends only requests lost right away
+let lost = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost)
+check(Transform.lostUnread(lost, after: 0.8) && !Transform.lostUnread(lost, after: 2)
+      && !Transform.lostUnread(URLError(.timedOut), after: 0.1) && !Transform.lostUnread(CancellationError(), after: 0.1),
+      "only a quickly lost connection is retried")
+
 print("All checks passed")

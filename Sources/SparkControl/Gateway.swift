@@ -388,7 +388,7 @@ final class Gateway: @unchecked Sendable {
         var tokenChunks = 0
         do {
             if streaming {
-                let (resp, chunks, onConsumed) = try await streamDelegate.stream(for: up, on: session)
+                let (resp, chunks, onConsumed) = try await sendRetryingLost { try await $1.stream(for: up, on: $0) }
                 let http = resp as? HTTPURLResponse
                 status = http?.statusCode ?? 502
                 try await c.send(Self.head(status, Self.forwardHeaders(http)))
@@ -451,7 +451,7 @@ final class Gateway: @unchecked Sendable {
                 }
                 if !out.isEmpty { try await c.send(out) }
             } else {
-                let (data, resp) = try await session.data(for: up)
+                let (data, resp) = try await sendRetryingLost { session, _ in try await session.data(for: up) }
                 let http = resp as? HTTPURLResponse
                 status = http?.statusCode ?? 502
                 var payload = data
@@ -480,6 +480,21 @@ final class Gateway: @unchecked Sendable {
         await state.finishRequest(entry, status: status, usage: usage, recipe: recipe,
                                   duration: started.duration(to: ended).seconds,
                                   timing: resolved, error: nil)
+    }
+
+    /// Engines close idle connections (vLLM after 5 s), and a request sent at that moment is lost unread.
+    /// The retry gets its own session because the shared pool may hold more connections that just closed,
+    /// and its own delegate because task identifiers are only unique within a session.
+    private func sendRetryingLost<T>(_ send: (URLSession, UpstreamStreamDelegate) async throws -> T) async throws -> T {
+        let sent = ContinuousClock.now
+        do {
+            return try await send(session, streamDelegate)
+        } catch where Transform.lostUnread(error, after: sent.duration(to: .now).seconds) {
+            let delegate = UpstreamStreamDelegate()
+            let fresh = URLSession(configuration: session.configuration, delegate: delegate, delegateQueue: nil)
+            defer { fresh.finishTasksAndInvalidate() }
+            return try await send(fresh, delegate)
+        }
     }
 
     private func modelObject(_ r: Recipe, _ s: GatewaySnapshot) -> [String: Any] {

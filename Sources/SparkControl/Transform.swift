@@ -10,6 +10,12 @@ enum Transform {
         return l.hasSuffix(":latest") ? String(l.dropLast(7)) : l
     }
 
+    /// Whether a request was lost to a connection the server had just closed, so sending it again is safe.
+    /// Only a quick loss counts: a later one may have been mid-generation, and a retry would run it twice.
+    static func lostUnread(_ error: Error, after seconds: Double) -> Bool {
+        (error as? URLError)?.code == .networkConnectionLost && seconds < 2
+    }
+
     /// A rule value is JSON when it parses (0.6, true, {...}), otherwise plain text.
     static func value(_ s: String) -> Any {
         (try? JSONSerialization.jsonObject(with: Data(s.utf8), options: .fragmentsAllowed)) ?? s

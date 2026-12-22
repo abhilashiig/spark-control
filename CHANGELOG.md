@@ -10,6 +10,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Fixed
 - Models: the Context column shows custom models' context window (from `--max-model-len` in the start command, or the Context Window set on the model's page) instead of a dash.
+- API: requests sent just as the engine closes an idle connection (about 5 seconds after the last one on vLLM) no longer fail with a 502; the gateway sends them again on a new connection.
 
 ## [1.21.2] - 2026-12-21
 

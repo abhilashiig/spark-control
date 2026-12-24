@@ -87,6 +87,13 @@ check(kw(q36Off) == false && q36Off["reasoning_effort"] == nil && kw(q36On) == t
 check(think(oss, ["reasoning_effort": "xhigh"])["reasoning_effort"] as? String == "high"
       && think(oss, ["reasoning_effort": "none"])["reasoning_effort"] as? String == "low" && kw(think(oss, ["reasoning_effort": "none"])) == nil,
       "gpt-oss: clamped to low/medium/high, never off")
+let chonk = Recipe(name: "Mistral 5 Nano", startCommand: "", stopCommand: "", upstreamModel: "mistralai/NemoChonk-Nano-95B-A7B-Preview")
+check(chonk.hasReasoning && chonk.thinkingChoices == ["low", "high", "max"]
+      && [("none", "low"), ("minimal", "low"), ("low", "low"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")]
+          .allSatisfy { asked, sent in
+              let b = think(chonk, ["reasoning_effort": asked])
+              return b["reasoning_effort"] as? String == sent && kw(b) == nil
+          }, "NemoChonk: levels mapped to low/high/max, never off")
 check(think(ink, ["reasoning_effort": "minimal"])["reasoning_effort"] as? String == "minimal"
       && think(ink, ["reasoning_effort": "max"])["reasoning_effort"] as? String == "xhigh"
       && think(ink, ["reasoning_effort": "none"])["reasoning_effort"] as? String == "none"

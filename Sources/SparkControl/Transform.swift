@@ -84,9 +84,8 @@ enum Transform {
         var thinks = rank > 1 // on/off models: minimal is as good as off
         if let levels = recipe.effortLevels {
             let rankOf = { efforts.firstIndex(of: $0) ?? 0 }
-            let canTurnOff = !recipe.ids.contains("gpt-oss")
             if levels.contains(efforts[rank]) { level = efforts[rank] }
-            else if rank == 0 && canTurnOff { level = nil }
+            else if rank == 0 && recipe.canStopThinking { level = nil }
             else { level = levels.first { rankOf($0) >= rank } ?? levels.last }
             thinks = level != nil
         }

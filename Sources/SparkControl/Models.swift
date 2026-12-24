@@ -147,19 +147,23 @@ struct Recipe: Codable, Identifiable, Hashable {
     /// Qwen3.8's template (and Arete's, a fine-tune of it) raises on any other name and defaults to xhigh;
     /// Qwen4's encoder accepts low, high (default), xhigh and off (disabled via enable_thinking);
     /// Inkling's maps every standard name to its 0–0.99 scale (none = 0, max = xhigh = 0.99, so max is left out).
+    /// NemoChonk (Mistral 5) raises on anything but low, high (default) and max.
     var effortLevels: [String]? {
         if ids.contains("gpt-oss") { return ["low", "medium", "high"] }
         if ids.contains(#/qwen3\.8|arete/#) { return ["low", "medium", "xhigh"] }
         if ids.contains("qwen4") { return ["low", "high", "xhigh"] }
         if ids.contains("inkling") { return ["none", "minimal", "low", "medium", "high", "xhigh"] }
+        if ids.contains("nemochonk") { return ["low", "high", "max"] }
         return nil
     }
 
+    var canStopThinking: Bool { !ids.contains(#/gpt-oss|nemochonk/#) }
+
     /// The distinct levels a client should offer, lowest first, as effort names ("none" = off).
-    /// On/off models get none and high (on); gpt-oss can't stop thinking, so it has no none.
+    /// On/off models get none and high (on); models that can't stop thinking have no none.
     var thinkingChoices: [String] {
         guard let levels = effortLevels else { return ["none", "high"] }
-        return (levels.contains("none") || ids.contains("gpt-oss") ? [] : ["none"]) + levels
+        return (levels.contains("none") || !canStopThinking ? [] : ["none"]) + levels
     }
 
     // ponytail: name heuristics for common Spark models; the toggles on the model's page override them.

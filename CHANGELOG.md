@@ -7,6 +7,7 @@ New entries go under **Unreleased**; a release renames that section to the versi
 
 ### Added
 - vLLM: Muse Glimmer 1.5 30B Derisked (Blackfrost's derisked NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts, 1M-token window, and Yap/OG modes).
+- Hugging Face: GGUF models can run on vLLM as well as llama.cpp, through Ora Computing's ora-vllm plugin, which shares vLLM's image. Install it under Tools, and a downloaded quant's Set Up menu offers both engines. Only quants the plugin supports get the choice: Muse Glimmer, Qwen3, Qwen2 and Llama architectures, text only. Muse Glimmer can also use its drafter for faster replies; if that isn't on the Spark yet, the menu offers its 1.9 GB download separately.
 
 ### Changed
 - vLLM is now the 30 December nightly (0.36.0rc1.dev1139): press Update on the vLLM page to get it. Muse Glimmer 1.5 runs on it as it is, without the patched model file. Saved models switch over on their own.

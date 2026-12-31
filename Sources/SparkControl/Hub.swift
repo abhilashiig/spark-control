@@ -88,6 +88,8 @@ enum HF {
         var downloads: [Job] = []
         /// Spark Control's llama.cpp release, nil when it isn't installed.
         var llama: String?
+        /// The ora-vllm plugin's release, nil when its image isn't built.
+        var ora: String?
     }
 
     /// A repo is in use when a process names it (`tensorfold serve ORG/NAME`, `vllm serve ORG/NAME@REV`) or its
@@ -107,7 +109,7 @@ enum HF {
       [ -n "$(find "$d" -name '*.incomplete' -mmin -2 2>/dev/null | head -1)" ] && st=download
       echo "REPO|${n%%s--*}|$id|$(du -sbL "$d" 2>/dev/null | cut -f1)|$(find "$d" -name '*.incomplete' -printf '%s\n' 2>/dev/null | awk '{s += $1} END {print s + 0}')|$st|$u"
     done
-    """# + "\n" + LlamaCpp.statusLine + "\n" + Jobs.lines("hf")
+    """# + "\n" + LlamaCpp.statusLine + "\n" + OraVLLM.statusLine + "\n" + Jobs.lines("hf")
 
     static func parseStatus(_ output: String) -> Status {
         var s = Status()
@@ -116,6 +118,7 @@ enum HF {
             if f.first == "HF", f.count >= 3 { (s.version, s.signedIn) = (f[1].isEmpty ? nil : f[1], f[2] == "1") }
             if f.first == "FREE", f.count == 2 { s.free = Int64(f[1]) }
             if f.first == "LLAMA", f.count == 2, !f[1].isEmpty { s.llama = f[1] }
+            if f.first == "ORA", f.count == 2, !f[1].isEmpty { s.ora = f[1] }
             if f.first == "REPO", f.count == 7 {
                 s.repos.append(Repo(type: f[1], repo: f[2], bytes: Int64(f[3]) ?? 0, partial: Int64(f[4]) ?? 0,
                                     state: Repo.State(rawValue: f[5]) ?? .idle, user: f[6]))
@@ -200,6 +203,53 @@ enum HF {
             guard f["type"] as? String == "file", let path = f["path"] as? String else { return nil }
             return File(path: path, size: (f["size"] as? NSNumber)?.int64Value ?? 0)
         }
+    }
+
+    /// What Hugging Face reads from a repo's GGUF files, and the model they were quantized from.
+    struct GGUF: Hashable {
+        var arch = ""
+        var context = 0
+        var parameters: Int64 = 0
+        /// Looked up only for architectures ora-vllm knows.
+        var base: String?
+        /// The base's `model_type`; Hugging Face gives it for gated repos too.
+        var baseType: String?
+    }
+
+    static func parseGGUF(_ data: Data) -> (gguf: GGUF, bases: [String]) {
+        let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let g = m?["gguf"] as? [String: Any], base = (m?["cardData"] as? [String: Any])?["base_model"]
+        return (GGUF(arch: g?["architecture"] as? String ?? "", context: g?["context_length"] as? Int ?? 0,
+                     parameters: (g?["total"] as? NSNumber)?.int64Value ?? 0),
+                base as? [String] ?? (base as? String).map { [$0] } ?? [])
+    }
+
+    static func modelType(_ data: Data) -> String? {
+        let m = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (m?["config"] as? [String: Any])?["model_type"] as? String
+    }
+
+    /// nil if Hugging Face can't be read.
+    static func gguf(_ repo: String) async -> GGUF? {
+        guard let data = await modelInfo(repo, ["gguf", "cardData"]) else { return nil }
+        var (g, bases) = parseGGUF(data)
+        guard OraVLLM.archs[g.arch] != nil else { return g }
+        // A base that is itself a GGUF repo has no config to serve with.
+        for b in bases.prefix(3) {
+            guard let type = await modelInfo(b, ["config"]).flatMap(modelType) else { continue }
+            (g.base, g.baseType) = (b, type)
+            break
+        }
+        return g
+    }
+
+    private static func modelInfo(_ repo: String, _ fields: [String]) async -> Data? {
+        var c = URLComponents(string: "https://huggingface.co")!
+        c.path = "/api/models/" + repo
+        c.queryItems = fields.map { URLQueryItem(name: "expand[]", value: $0) }
+        guard let url = c.url, let (data, resp) = try? await URLSession.shared.data(from: url),
+              (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
     }
 
     /// One quant of a GGUF repo: a single file, or the parts of a split one.

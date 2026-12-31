@@ -173,7 +173,7 @@ extension AppState {
     }
 
     /// Creates the shared API key on the Spark once and returns it.
-    private func sparkAPIKey() async -> String? {
+    func sparkAPIKey() async -> String? {
         guard let res = await tfRun(TensorFold.apiKeyScript, timeout: 30), res.code == 0,
               let key = res.output.split(separator: "\n").last.map(String.init), key.count == 48 else {
             event("Couldn't create the API key on the Spark")

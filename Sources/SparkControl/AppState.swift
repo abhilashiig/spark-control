@@ -95,6 +95,7 @@ final class AppState {
     var hfSearchFailed = false
     /// Each repo's files, read when its Download… opens and kept across searches.
     var hfFiles: [String: [HF.File]] = [:]
+    var hfGGUF: [String: HF.GGUF] = [:]
     /// The GGUF files of a repo that are on the Spark, relative to its snapshot; read when its quants are shown.
     var hfLocal: [String: Set<String>] = [:]
     /// What a download that fetches only some files will total, for its progress.

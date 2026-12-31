@@ -50,7 +50,7 @@ your Mac, while the Spark does the heavy lifting.
 ### 🚀 Run models
 - **One table for every model**, whatever runs it. Start, stop and switch with a click.
 - **Four engines, each installed on the Spark with one click:** **TensorFold**, **vLLM**, **llama.cpp** (pick one
-  quant of a GGUF repo on Hugging Face and download only that), and any **custom** server that speaks the OpenAI API.
+  quant of a GGUF repo on Hugging Face and download only that; supported ones also run on vLLM), and any **custom** server that speaks the OpenAI API.
 - **Models tuned for the Spark:** the TensorFold and vLLM catalogs list models tested on a GB10, each with
   the quantization, speculative decoding, context window and memory that worked best there, and notes on the
   speed measured. Download, press ▶︎, and it starts with those settings.

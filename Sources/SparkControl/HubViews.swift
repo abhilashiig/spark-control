@@ -22,6 +22,28 @@ extension AppState {
         await hfRefresh()
     }
 
+    func oraInstall() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        event("Installing ora-vllm on the Spark")
+        let res = await tfRun(OraVLLM.installScript, timeout: 3600, stream: "HF")
+        event(res?.code == 0 ? "ora-vllm installed" : "Installing ora-vllm failed")
+        await hfRefresh()
+    }
+
+    func oraRemove() async {
+        guard !tfBusy else { return }
+        tfBusy = true
+        tfLog = []
+        defer { tfBusy = false }
+        for r in runningRecipes where r.vllm == OraVLLM.id { await stopAndWait(r) }
+        let res = await tfRun(OraVLLM.removeScript, timeout: 300, stream: "HF")
+        event(res?.code == 0 ? "ora-vllm removed" : "Removing ora-vllm failed")
+        await hfRefresh()
+    }
+
     func hfLoadAccount() async {
         guard let res = await tfRun(HF.whoamiScript, timeout: 30) else { return }
         hfAccount = HF.accountName(res.output)
@@ -101,7 +123,9 @@ extension AppState {
 
     /// Returns false if Hugging Face can't be read.
     func hfLoadFiles(_ repo: String) async -> Bool {
+        async let gguf = HF.gguf(repo)
         guard let files = await HF.files(repo) else { return false }
+        hfGGUF[repo] = await gguf
         hfFiles[repo] = files
         return true
     }
@@ -115,25 +139,48 @@ extension AppState {
         hfLocal[repo] = Set(res.output.split(separator: "\n").map(String.init))
     }
 
-    /// The llama.cpp model set up from this file of a repo.
-    func recipeID(forGGUF repo: String, file: String) -> UUID? {
+    /// The llama.cpp or vLLM model set up from this file of a repo.
+    func recipeID(forGGUF repo: String, file: String, vllm: Bool = false) -> UUID? {
         let c = "models--" + repo.replacingOccurrences(of: "/", with: "--")
-        return config.recipes.first { $0.startCommand.contains("/\(c)\"") && $0.startCommand.contains(SSH.quote(file)) }?.id
+        return config.recipes.first {
+            ($0.vllm == OraVLLM.id) == vllm && $0.startCommand.contains("/\(c)\"") && $0.startCommand.contains(SSH.quote(file))
+        }?.id
     }
 
-    /// A llama.cpp model for one quant, on a port of its own so it can run beside others.
-    func addRecipe(fromGGUF repo: String, quant: HF.Quant, projector: HF.File?) -> UUID {
+    /// A model for one quant, on a port of its own so it can run beside others. Its engine's name is added when
+    /// another model already has the name.
+    private func ggufRecipe(_ repo: String, _ quant: HF.Quant, engine: String) -> (Recipe, port: Int) {
         var name = String(repo.split(separator: "/").last ?? "")
         if name.lowercased().hasSuffix("-gguf") { name.removeLast(5) }
         var r = Recipe(name: name + " " + quant.tag, startCommand: "", stopCommand: "")
-        // Another model may already have this name.
-        if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " llama.cpp" }
+        if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " " + engine }
         let port = freePort(from: config.device?.backendPort ?? 18300)
         r.port = port
         // The served alias is the API name, fixed before the start command that carries it.
         r.startCommand = "-"
         r.freezeAPI(among: config.recipes)
         r.upstreamModel = r.apiID
+        return (r, port)
+    }
+
+    /// A vLLM model for one quant, through the ora-vllm plugin. nil if the Spark's API key can't be read.
+    func addVLLMRecipe(fromGGUF repo: String, quant: HF.Quant, gguf: HF.GGUF, drafter: Bool) async -> UUID? {
+        guard let key = await sparkAPIKey() else { return nil }
+        var (r, port) = ggufRecipe(repo, quant, engine: "vLLM")
+        r.startCommand = OraVLLM.startCommand(repo: repo, model: quant.files[0], gguf: gguf, name: r.apiID, port: port,
+                                              memoryGB: OraVLLM.memoryGB(bytes: quant.bytes, parameters: gguf.parameters),
+                                              drafter: drafter, total: Double(sparkMemoryTotal))
+        r.stopCommand = OraVLLM.stopCommand(r.apiID)
+        r.timeout = 2400
+        r.vllm = OraVLLM.id
+        r.images = false
+        r.backendKey = key
+        config.recipes.append(r)
+        return r.id
+    }
+
+    func addRecipe(fromGGUF repo: String, quant: HF.Quant, projector: HF.File?) -> UUID {
+        var (r, port) = ggufRecipe(repo, quant, engine: "llama.cpp")
         r.startCommand = LlamaCpp.startCommand(repo: repo, model: quant.files[0], projector: projector?.path, alias: r.apiID, port: port)
         r.stopCommand = LlamaCpp.stopCommand(port: port)
         // An estimate; marked measured so the first start replaces it with what it really takes.
@@ -175,6 +222,7 @@ struct HuggingFaceView: View {
     @Binding var selection: Pane?
     @State private var deleting: HF.Repo?
     @State private var signingIn = false
+    @State private var removingOra = false
     /// The repo whose Download… popover is open.
     @State private var getting: String?
     @State private var tab = Tab.spark
@@ -280,6 +328,30 @@ struct HuggingFaceView: View {
                         Button(state.hf?.llama == nil ? "Install" : "Update") { Task { await state.llamaInstall() } }
                             .buttonStyle(.borderedProminent)
                             .disabled(state.route == nil)
+                    }
+                }
+                .padding(.vertical, 2)
+                HStack(spacing: 12) {
+                    IconTile(symbol: "triangle", tint: .orange, size: 40)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(state.hf?.ora.map { "ora-vllm \($0)" } ?? (state.hf == nil ? "ora-vllm" : "ora-vllm isn't installed"))
+                            .font(.headline)
+                        Text("Runs supported GGUF models on vLLM. Shares vLLM's 27 GB image.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if state.hf != nil, !state.tfBusy {
+                        if state.hf?.ora != OraVLLM.release {
+                            Button(state.hf?.ora == nil ? "Install" : "Update") { Task { await state.oraInstall() } }
+                                .buttonStyle(.borderedProminent)
+                                .disabled(state.route == nil)
+                        }
+                        if state.hf?.ora != nil {
+                            Button("Remove…") { removingOra = true }
+                                .disabled(state.route == nil)
+                                .confirmationDialog("Remove ora-vllm from the Spark?", isPresented: $removingOra) {
+                                    Button("Remove", role: .destructive) { Task { await state.oraRemove() } }
+                                }
+                        }
                     }
                 }
                 .padding(.vertical, 2)
@@ -451,7 +523,7 @@ struct HuggingFaceView: View {
     }
 }
 
-/// A GGUF repo's quants, each downloaded on its own and set up as a llama.cpp model; any other repo downloads whole.
+/// A GGUF repo's quants, each downloaded on its own and set up as a llama.cpp or vLLM model; any other repo downloads whole.
 private struct GetModelPopover: View {
     @Environment(AppState.self) private var state
     let repo: String
@@ -484,7 +556,7 @@ private struct GetModelPopover: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Choose a Quant").font(.headline)
-                Text("Downloads only that quant\(projector == nil ? "" : " and its vision projector"). Runs with llama.cpp.")
+                Text("Downloads only that quant\(projector == nil ? "" : " and its vision projector"). Runs with llama.cpp\(quants.contains(where: onVLLM) ? " or vLLM" : "").")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ScrollView {
@@ -499,8 +571,43 @@ private struct GetModelPopover: View {
             .frame(height: min(CGFloat(quants.count), 10) * 37)
             if state.hf?.llama == nil {
                 Text("Install llama.cpp under Tools to run these.").font(.caption).foregroundStyle(.orange)
+            } else if state.hf?.ora == nil, quants.contains(where: onVLLM) {
+                Text("Install ora-vllm under Tools to run these on vLLM.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func onVLLM(_ q: HF.Quant) -> Bool { OraVLLM.supports(state.hfGGUF[repo], quant: q) }
+
+    private func open(_ id: UUID) {
+        selection = .model(id)
+        close()
+    }
+
+    /// Both engines, for a quant the ora-vllm plugin can run too.
+    private func engineMenu(_ q: HF.Quant, projector: HF.File?) -> some View {
+        let llama = state.recipeID(forGGUF: repo, file: q.files[0]), vllm = state.recipeID(forGGUF: repo, file: q.files[0], vllm: true)
+        let drafter = state.hfGGUF[repo].flatMap { OraVLLM.archs[$0.arch]?.drafter }
+        let haveDrafter = state.hf?.repos.contains { $0.repo == drafter?.repo && $0.partial == 0 } == true
+        return Menu(llama != nil && vllm != nil ? "Open" : "Set Up") {
+            Button(llama == nil ? "Set Up with llama.cpp" : "Open llama.cpp Model") {
+                open(llama ?? state.addRecipe(fromGGUF: repo, quant: q, projector: projector))
+            }
+            Button(vllm == nil ? "Set Up with vLLM" : "Open vLLM Model") {
+                if let vllm { open(vllm) } else { setUpVLLM(q, drafter: haveDrafter) }
+            }
+            .disabled(vllm == nil && state.hf?.ora == nil)
+            if vllm == nil, let drafter, !haveDrafter {
+                Button("Set Up with vLLM and Download Drafter (\(drafter.size))") { setUpVLLM(q, drafter: true) }
+                    .disabled(state.hf?.ora == nil || state.hf?.version == nil)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func setUpVLLM(_ q: HF.Quant, drafter: Bool) {
+        guard let gguf = state.hfGGUF[repo] else { return }
+        Task { if let id = await state.addVLLMRecipe(fromGGUF: repo, quant: q, gguf: gguf, drafter: drafter) { open(id) } }
     }
 
     private func quantRow(_ q: HF.Quant, projector: HF.File?) -> some View {
@@ -517,12 +624,13 @@ private struct GetModelPopover: View {
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(fits ? Color.secondary : Color.red)
             Group {
-                if let id = state.recipeID(forGGUF: repo, file: q.files[0]) {
-                    Button("Open") { selection = .model(id); close() }
+                if have, onVLLM(q) {
+                    engineMenu(q, projector: projector)
+                } else if let id = state.recipeID(forGGUF: repo, file: q.files[0]) {
+                    Button("Open") { open(id) }
                 } else if have {
                     Button("Set Up…") {
-                        selection = .model(state.addRecipe(fromGGUF: repo, quant: q, projector: projector))
-                        close()
+                        open(state.addRecipe(fromGGUF: repo, quant: q, projector: projector))
                     }
                 } else if busy {
                     ProgressView().controlSize(.small)

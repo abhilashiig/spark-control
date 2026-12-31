@@ -1398,6 +1398,11 @@ check(oraRuns("muse-glimmer", "muse_glimmer", "Muse-Glimmer-1.5-30B-Ora-3.1bpw")
       && oraRuns("llama", "mistral", "Q4_K_M") && oraRuns("qwen3moe", "qwen3_moe", "IQ4_XS"), "vLLM is offered for the quants the plugin runs")
 check(!oraRuns("qwen4exp", "qwen4", "Q4_K_M") && !oraRuns("qwen3", "qwen3_moe", "Q4_K_M") && !oraRuns("qwen3", nil, "Q4_K_M") && !oraRuns("qwen3", "qwen3", "Q4_K_M", base: nil)
       && !OraVLLM.supports(nil, quant: HF.Quant(tag: "Q4_K_M", files: ["x"], bytes: 1)), "not for another architecture, a mismatched base model or none")
+let oraQwen = HF.GGUF(arch: "qwen3", context: 40960, parameters: 1, base: "q/q", baseType: "qwen3")
+var oraNoContext = oraQwen; oraNoContext.context = 0
+check(OraVLLM.supports(oraQwen, quant: HF.Quant(tag: "Q4_K_M", files: ["x.gguf"], bytes: 1))
+      && !OraVLLM.supports(oraQwen, quant: HF.Quant(tag: "Q4_K_M", files: ["x-00001-of-00002.gguf", "x-00002-of-00002.gguf"], bytes: 1))
+      && !OraVLLM.supports(oraNoContext, quant: HF.Quant(tag: "Q4_K_M", files: ["x.gguf"], bytes: 1)), "not for a split quant or an unknown context")
 check(["Q4_0", "Q5_1", "BF16", "F16", "M-F32", "TQ1_0"].allSatisfy { !oraRuns("qwen3", "qwen3", $0) } && !oraRuns("qwen3moe", "qwen3_moe", "Q8_0"),
       "not for unquantized or legacy quants, or Q8_0 experts")
 let oraGGUF = HF.GGUF(arch: "muse-glimmer", context: 1_048_576, parameters: 27_854_794_240, base: "meta/M", baseType: "muse_glimmer")
@@ -1408,12 +1413,12 @@ oraRecipe.vllm = OraVLLM.id
 check(ora.contains(#"S="$H/models--Org--M-GGUF";"#) && ora.contains(#"/models--Org--M-GGUF/snapshots/$(cat "$S/refs/main")/"'a b/M-Q4_K_M.gguf' --base-model 'meta/M' --served-model-name m-q4"#)
       && ora.contains("--language-model-only --reasoning-parser muse_glimmer") && ora.contains("docker run --pull never ") && ora.contains("--name spark-gguf-m-q4 ") && oraRecipe.stopCommand.contains("spark-gguf-m-q4 "),
       "the plugin serves the quant from the cache with its base model's config")
-check(ora.contains(#"NVFP4-assistant"; [ -e "$D/snapshots/$(cat "$D/refs/main" 2>/dev/null)/model.safetensors" ] || "$HF" download 'meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant';"#)
+check(ora.contains(#"NVFP4-assistant"; [ -e "$D/snapshots/$(cat "$D/refs/main" 2>/dev/null)/model.safetensors" ] || "$HF" download 'meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant' || { echo "✗ Couldn't download the drafter"; exit 1; };"#)
       && ora.contains(#""model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15"#) && !oraPlain.contains("NVFP4-assistant") && !oraPlain.contains("--speculative-config"),
       "the drafter's weights are fetched only when it was chosen and isn't on the Spark")
 check(oraRecipe.servedName == "m-q4" && oraRecipe.contextWindow == 65536 && VLLM.memoryFraction(of: ora) == 0.31 && oraRecipe.migrated(defaultPort: 1).startCommand == ora,
       "a plugin model has vLLM's served name, context and memory, and a load leaves its command alone")
-check(OraVLLM.startCommand(repo: "a/b", model: "x", gguf: HF.GGUF(arch: "qwen3", context: 40960, parameters: 1, base: "q/q", baseType: "qwen3"), name: "x", port: 1, memoryGB: 20, drafter: true)
+check(OraVLLM.startCommand(repo: "a/b", model: "x", gguf: oraQwen, name: "x", port: 1, memoryGB: 20, drafter: true)
         .contains("--max-model-len 40960"), "a shorter context than the default is kept")
 check([ora, oraPlain, OraVLLM.installScript, OraVLLM.removeScript, OraVLLM.statusLine].allSatisfy { bash($0, syntaxOnly: true).0 == 0 }, "the plugin's scripts parse")
 check(OraVLLM.installScript.contains("docker pull " + VLLM.image) && OraVLLM.installScript.contains("\nFROM " + VLLM.image + "\n") && !OraVLLM.removeScript.contains(VLLM.image),

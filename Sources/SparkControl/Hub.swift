@@ -229,7 +229,7 @@ enum HF {
         return (m?["config"] as? [String: Any])?["model_type"] as? String
     }
 
-    /// nil if Hugging Face can't be read.
+    /// nil if Hugging Face can't be read, or not the base model's type.
     static func gguf(_ repo: String) async -> GGUF? {
         guard let data = await modelInfo(repo, ["gguf", "cardData"]) else { return nil }
         var (g, bases) = parseGGUF(data)
@@ -240,7 +240,7 @@ enum HF {
             (g.base, g.baseType) = (b, type)
             break
         }
-        return g
+        return g.base == nil && !bases.isEmpty ? nil : g
     }
 
     private static func modelInfo(_ repo: String, _ fields: [String]) async -> Data? {

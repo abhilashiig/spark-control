@@ -47,9 +47,10 @@ enum OraVLLM {
     private static let qwen3Parsers = ["--reasoning-parser", "qwen3"] + hermes
 
     /// Whether the plugin can run this quant: its architecture, a base model of a matching type, and tensors in a
-    /// format it has kernels for (no unquantized files or legacy Q4_0-style quants, and no Q8_0 experts).
+    /// format it has kernels for (no unquantized files or legacy Q4_0-style quants, and no Q8_0 experts). Not a split
+    /// one: the plugin follows the cache's link to a blob, whose name no longer says which part it is, and stops.
     static func supports(_ g: HF.GGUF?, quant: HF.Quant) -> Bool {
-        guard let g, g.base != nil, let type = g.baseType, archs[g.arch]?.baseTypes.contains(type) == true else { return false }
+        guard let g, g.context > 0, quant.files.count == 1, g.base != nil, let type = g.baseType, archs[g.arch]?.baseTypes.contains(type) == true else { return false }
         let bad = g.arch == "qwen3moe" ? #/(?i)(^|[-_.])(Q[45]_[01]|TQ[0-9]_[0-9]|B?F16|F32|Q8_0)([-_.]|$)/#
             : #/(?i)(^|[-_.])(Q[45]_[01]|TQ[0-9]_[0-9]|B?F16|F32)([-_.]|$)/#
         return !quant.tag.contains(bad)
@@ -101,7 +102,7 @@ enum OraVLLM {
         let hub = "/root/.cache/huggingface/hub"
         let args = ["H=\"\(TensorFold.hubDir)\"; S=\"$H/\(c)\"; HF=\"$(command -v hf || echo \"$HOME/.local/bin/hf\")\";",
                     "\"$HF\" download \(base) --include '*.json' --include '*.jinja' --include '*.model' --include '*.txt' || echo '› Using the copy already on the Spark';"]
-            + (draft.map { ["D=\"$H/models--\($0.repo.replacingOccurrences(of: "/", with: "--"))\"; [ -e \"$D/snapshots/$(cat \"$D/refs/main\" 2>/dev/null)/model.safetensors\" ] || \"$HF\" download \(SSH.quote($0.repo));"] } ?? [])
+            + (draft.map { ["D=\"$H/models--\($0.repo.replacingOccurrences(of: "/", with: "--"))\"; [ -e \"$D/snapshots/$(cat \"$D/refs/main\" 2>/dev/null)/model.safetensors\" ] || \"$HF\" download \(SSH.quote($0.repo)) || { echo \"✗ Couldn't download the drafter\"; exit 1; };"] } ?? [])
             + ["docker rm -f \(container(name)) >/dev/null 2>&1;",
                     "VLLM_API_KEY=\"$(cat \"\(TensorFold.dataDir)/api-key\")\" exec docker run --pull never --rm --init --name \(container(name))",
                     "-e VLLM_API_KEY --gpus all --ipc=host -p \(port):8000",

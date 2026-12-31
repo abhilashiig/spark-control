@@ -547,7 +547,11 @@ private struct GetModelPopover: View {
         .padding(16)
         .frame(width: 400)
         .task {
-            if state.hfFiles[repo] == nil { failed = await !state.hfLoadFiles(repo) }
+            if state.hfFiles[repo] == nil {
+                failed = await !state.hfLoadFiles(repo)
+            } else if state.hfGGUF[repo] == nil {
+                state.hfGGUF[repo] = await HF.gguf(repo)
+            }
             if state.hf?.repos.contains(where: { $0.repo == repo }) == true { await state.hfLoadLocal(repo) }
         }
     }
@@ -626,7 +630,7 @@ private struct GetModelPopover: View {
             Group {
                 if have, onVLLM(q) {
                     engineMenu(q, projector: projector)
-                } else if let id = state.recipeID(forGGUF: repo, file: q.files[0]) {
+                } else if let id = state.recipeID(forGGUF: repo, file: q.files[0]) ?? state.recipeID(forGGUF: repo, file: q.files[0], vllm: true) {
                     Button("Open") { open(id) }
                 } else if have {
                     Button("Set Up…") {

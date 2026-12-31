@@ -4,15 +4,16 @@ import Foundation
 /// checkpoint itself, and the commands that serve them in Docker. Downloads, records and the API key share
 /// TensorFold's folders so both engines see the same Hugging Face cache.
 enum VLLM {
-    static let version = "0.36.0rc1"
-    /// vllm/vllm-openai:nightly-bbeefbde4d0914d96e92674cce4458e0bcce4b22 (0.36.0rc1.dev355, multi-arch; the Spark pulls the
+    static let version = "0.36.0rc1.dev1139"
+    /// vllm/vllm-openai:nightly-17d1fbeb2cf4119e04ab42efcc29406341dee1e8 (30 December 2026, multi-arch; the Spark pulls the
     /// arm64 build). A nightly because no release yet serves Qwen4 or Muse Glimmer 1.5. Bump with `version`.
-    static let image = "vllm/vllm-openai@sha256:2abda28d50bf84be954eb207cbe0f0bae70579b7c457761cdf0b4131b86e0c1e"
-    /// Images earlier versions pulled: 0.33.0, and the Qwen4 and Inkling previews. Update removes them.
+    static let image = "vllm/vllm-openai@sha256:ce45dd793a54d8e74a5ff4d705ec2ae56017f310834156f297318d966d821cec"
+    /// Images earlier versions pulled: 0.33.0, the Qwen4 and Inkling previews, and the 18 December nightly. Update removes them.
     static let retiredImages = [
         "vllm/vllm-openai@sha256:d825baf9ce4b1b6bfc5ecc7b79880c7e6748c65a72d697ce3d47607aafa84c6e",
         "vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286",
         "vllm/vllm-openai@sha256:c2dc759f5984f69c1e2418c6af7c26eb756f5ed2a8934c768ae1253645d1449e",
+        "vllm/vllm-openai@sha256:2abda28d50bf84be954eb207cbe0f0bae70579b7c457761cdf0b4131b86e0c1e",
     ]
     /// Each model runs in its own container, so several can run side by side.
     static func container(_ served: String) -> String { "spark-vllm-" + served }
@@ -31,8 +32,6 @@ enum VLLM {
         var adapter: TensorFold.Repo?
         /// Its own vLLM image, for a model no vLLM release serves yet: Download pulls it, Delete removes it.
         var image: String?
-        /// A model file from an unmerged vLLM PR, mounted over the image's copy. Download fetches it and checks its sha256.
-        var patch: Patch?
         /// Drafted tokens per step that measured fastest on a Spark, or 2 where nobody has published a sweep.
         var suggested = 2
         /// The --speculative-config entries besides the drafter and the token count.
@@ -77,13 +76,6 @@ enum VLLM {
         }
     }
 
-    struct Patch: Hashable {
-        var url: String
-        var sha256: String
-        /// Where the image keeps the file it replaces.
-        var path: String
-    }
-
     /// How a model with modes runs: Yap for the fastest replies, Lore for reading long prompts fastest, OG for the
     /// published recipe as it is.
     enum Mode: String, Codable, CaseIterable, Identifiable {
@@ -124,9 +116,6 @@ enum VLLM {
     static let qwen4FastSpec = qwen4Spec + #","draft_lm_head_quantization":"nvfp4""#
     static let qwen4Flags = ["--trust-remote-code", "--disable-flashinfer-autotune", "--kv-cache-dtype", "fp8", "--attention-config.indexer_kv_dtype", "fp8"]
     static let museParsers = ["--reasoning-parser", "muse_glimmer", "--enable-auto-tool-choice", "--tool-call-parser", "muse_glimmer"]
-    static let musePatch = Patch(url: "https://raw.githubusercontent.com/vllm-project/vllm/9a768a06047ee64ea7c9b8598d4f3c67e3174162/vllm/model_executor/models/muse_glimmer.py",
-                                 sha256: "011a7fa301754b0cea34303bbaa6b7f8db51ff57fb0347f6845646f2f650d963",
-                                 path: "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py")
     static let museFastSpec = #""method":"dflash","attention_backend":"TRITON_ATTN""#
     static let museFast = [#"--limit-mm-per-prompt '{"video":0}'"#,
                            #"--kernel-config '{"linear_backend_per_quant":{"nvfp4_w4a4":"flashinfer_cudnn","nvfp4_w4a16":"humming"}}'"#,
@@ -254,28 +243,26 @@ enum VLLM {
         Model(id: "muse-glimmer-1.5-30b", name: "Muse Glimmer 1.5 30B",
               repo: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4", revision: "10be8b0abc62ea899ac715f7d9ad29517b203604"),
               drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
-              patch: musePatch,
               suggested: 15, spec: museFastSpec, fixedDrafts: true,
               parsers: museParsers,
               flags: museFast,
               window: 1_048_576, memoryGB: 54, baseGB: 31.5, kvGBPerMillion: 7.6,
-              note: "Meta's dense 30B with images, NVFP4, DFlash-2 drafts and a 1M-token window. Yap takes images but not video. Runs with the model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced.",
+              note: "Meta's dense 30B with images, NVFP4, DFlash-2 drafts and a 1M-token window. Yap takes images but not video. Reasoning can't be switched off, and response_format isn't enforced.",
               modes: [
                 .init(mode: .og, spec: #""method":"dflash""#, flags: museOG,
                       memoryGB: 54, baseGB: 35.5, kvGBPerMillion: 7.6),
               ]),
         // Blackfrost's derisked (DWM, refusals removed) ModelOpt 0.48 MIXED_PRECISION build: NVFP4 MLPs, FP8 attention,
         // BF16 embeddings/lm_head/vision (~23.58 GiB weights, ~2 GiB more than Meta's NVFP4). Shares the DFlash-2
-        // drafter and patched muse_glimmer.py; memory estimated at 58 GB (unmeasured on a GB10).
+        // drafter; memory estimated at 58 GB (unmeasured on a GB10).
         Model(id: "muse-glimmer-1.5-30b-derisked", name: "Muse Glimmer 1.5 30B Derisked",
               repo: .init(id: "Blackfrost-Research/Muse-Glimmer-1.5-30B-DERISKED-NVFP4", revision: "19405e396fc33acbbc9a9447ec632b2ad8e357dd"),
               drafter: .init(id: "meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant"),
-              patch: musePatch,
               suggested: 15, spec: museFastSpec, fixedDrafts: true,
               parsers: museParsers,
               flags: museFast,
               window: 1_048_576, memoryGB: 58,
-              note: "Blackfrost's derisked (refusals removed) ModelOpt NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts and a 1M-token window. Shares the drafter with stock Muse Glimmer 1.5. Yap takes images but not video. Runs with the patched model file from a draft vLLM PR, which Download fetches. Reasoning can't be switched off, and response_format isn't enforced.",
+              note: "Blackfrost's derisked (refusals removed) ModelOpt NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts and a 1M-token window. Shares the drafter with stock Muse Glimmer 1.5. Yap takes images but not video. Reasoning can't be switched off, and response_format isn't enforced.",
               modes: [
                 .init(mode: .og, spec: #""method":"dflash""#, flags: museOG, memoryGB: 58),
               ]),
@@ -341,9 +328,6 @@ enum VLLM {
             return "grep -qxF \(SSH.quote(r.cacheName)) \"$D/\(m.key).keep\" 2>/dev/null || hfprune \(SSH.quote(r.cacheName)) "
                 + pins.map(SSH.quote).joined(separator: " ") + "\n"
         }.joined()
-        let fetch = m.patch.map { p in
-            "curl -fsSL \(SSH.quote(p.url)) -o \"$D/\(m.key).py\" && echo '\(p.sha256)  '\"$D/\(m.key).py\" | sha256sum -c --quiet - && "
-        } ?? ""
         let job = HF.pruneFunction + Backup.copyModels(m.downloads) + pull + """
         if [ -x "$HF" ]; then
           export HF_HUB_CACHE="$H"
@@ -351,7 +335,7 @@ enum VLLM {
         else
           T="${HF_TOKEN_PATH:-${HF_HOME:-$HOME/.cache/huggingface}/token}"; A=(); [ -f "$T" ] && A=(-v "$T:/tmp/hf-token:ro" -e HF_TOKEN_PATH=/tmp/hf-token)
           docker run --rm --user "$(id -u):$(id -g)" --entrypoint bash -v "$H:/hub" -e HF_HUB_CACHE=/hub -e HOME=/tmp -e HF_TOKEN "${A[@]}" \(m.runImage) -c \(SSH.quote(containerPulls))
-        fi && \(fetch){
+        fi && {
         \(prunes)touch "$D/\(m.key).ok"; }
         """
         return """
@@ -389,8 +373,7 @@ enum VLLM {
                     "--gpus all --ipc=host -p \(port):8000",
                     "-v \"\(TensorFold.hubDir):/root/.cache/huggingface/hub\"",
                     "-v \"$HOME/.cache/spark-control-vllm:/root/.cache\"",
-                    "-e HF_HUB_OFFLINE=1"] + (m.patch.map { ["-v \"\(TensorFold.dataDir)/\(m.key).py:\($0.path):ro\""] } ?? []) + [m.runImage,
-                    m.repo.id] + (m.repo.revision.map { ["--revision", $0] } ?? [])
+                    "-e HF_HUB_OFFLINE=1", m.runImage, m.repo.id] + (m.repo.revision.map { ["--revision", $0] } ?? [])
         args += ["--served-model-name", name,
                  "--max-num-seqs \(m.maxSeqs)", "--enable-prefix-caching --enable-prompt-tokens-details --enable-per-request-metrics"]
         args += m.parsers + m.flags
@@ -453,6 +436,10 @@ enum VLLM {
         }
         // An older vLLM image: serve this version's.
         for old in retiredImages { command = command.replacingOccurrences(of: " \(old) ", with: " \(m.runImage) ") }
+        // Muse Glimmer ran with a patched model file, whose path the image no longer has.
+        if command.contains(" \(VLLM.image) ") {
+            command = command.replacing(#/ -v "[^"]*/vllm-muse-glimmer-[^"/]*\.py:[^"]*/muse_glimmer\.py:ro"/#, with: "")
+        }
         // The Qwen4 preview image's NVFP4 KV cache needed CAKE kernels it didn't ship on SM12x (GB10), so the model
         // failed to load. FP8 needs more memory, so lift those commands to the entry's. Untested on the nightly.
         if m.parsers == qwen4Parsers, command.contains(" --kv-cache-dtype nvfp4") {

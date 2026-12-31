@@ -578,22 +578,24 @@ check(VLLM.retiredImages.allSatisfy { old in VLLM.synced(viStart.replacingOccurr
       && VLLM.synced(viStart.replacingOccurrences(of: VLLM.image, with: vx.image!), model: vi.id).contains(vx.image!),
       "saved commands on an older vLLM image move to this one; Update and Remove clear older images no saved model runs; other images stay")
 func words(_ s: String) -> [String] { s.split(separator: " ").map(String.init).sorted() }
-// A model with a patched model file: Download fetches and checks it, Start mounts it, Delete removes it
+// Saved Muse Glimmer commands from when it needed a patched model file lose that mount with the image it was for
 let vm = VLLM.model("muse-glimmer-1.5-30b")!, vmStart = VLLM.startCommand(vm, port: 1, name: "m")
-check(vmStart.contains("vllm-muse-glimmer-1.5-30b.py:" + vm.patch!.path + ":ro\" " + VLLM.image)
-      && VLLM.downloadScript(vm).contains(vm.patch!.sha256) && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py")
-      && !vqStart.contains(".py:") && !VLLM.downloadScript(vg).contains("sha256sum"),
-      "Muse Glimmer mounts its patched model file; other models don't")
+let vmPatched = { (image: String, key: String) in
+    vmStart.replacingOccurrences(of: " " + VLLM.image, with: " -v \"$HOME/.local/share/spark-control/tensorfold-data/\(key).py:/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/muse_glimmer.py:ro\" " + image)
+}
+check(["vllm-muse-glimmer-1.5-30b", "vllm-muse-glimmer-1.5-30b-derisked"].allSatisfy { VLLM.synced(vmPatched(VLLM.retiredImages.last!, $0), model: vm.id) == vmStart }
+      && VLLM.synced(vmPatched("me/vllm:1", vm.key), model: vm.id) == vmPatched("me/vllm:1", vm.key)
+      && VLLM.synced(vmPatched(VLLM.retiredImages.last!, vm.key), model: nil) == vmPatched(VLLM.retiredImages.last!, vm.key)
+      && !vmStart.contains(".py:") && VLLM.deleteScript(vm).contains("vllm-muse-glimmer-1.5-30b\".py"),
+      "a saved Muse Glimmer drops its patched model file on the new image; other images and custom models keep theirs")
 let vmd = VLLM.model("muse-glimmer-1.5-30b-derisked")!, vmdStart = VLLM.startCommand(vmd, port: 1, name: "md")
 let vmdOG = VLLM.startCommand(vmd.tuned(.og), port: 1, name: "md")
 check(vmdStart.contains("Blackfrost-Research/Muse-Glimmer-1.5-30B-DERISKED-NVFP4 --revision " + vmd.repo.revision!)
-      && vmdStart.contains("vllm-muse-glimmer-1.5-30b-derisked.py:" + vmd.patch!.path + ":ro\" " + VLLM.image)
       && vmdStart.contains(#""model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15"#)
-      && vmd.modeChoices == [.yap, .og] && VLLM.downloadScript(vmd).contains(vmd.patch!.sha256)
-      && VLLM.deleteScript(vmd).contains("vllm-muse-glimmer-1.5-30b-derisked\".py")
+      && vmd.modeChoices == [.yap, .og]
       && words(VLLM.withMode(VLLM.withMode(vmdOG, from: .og, to: .yap, model: vmd), from: .yap, to: .og, model: vmd)) == words(vmdOG)
       && bash(vmdStart, syntaxOnly: true).0 == 0 && bash(vmdOG, syntaxOnly: true).0 == 0,
-      "Muse Glimmer Derisked serves Blackfrost's NVFP4 checkpoint with its own patch file, DFlash-2 drafter, and Yap/OG modes")
+      "Muse Glimmer Derisked serves Blackfrost's NVFP4 checkpoint with the DFlash-2 drafter, and Yap/OG modes")
 let vmOG = VLLM.startCommand(vm.tuned(.og), port: 1, name: "m")
 let vmLoreSaved = vmStart.replacingOccurrences(of: " --kv-cache-dtype fp8", with: "") + " --attention-backend FLASHINFER"
 var vmLore = Recipe(name: "m", startCommand: vmLoreSaved, stopCommand: ""); vmLore.vllm = vm.id; vmLore.mode = .lore

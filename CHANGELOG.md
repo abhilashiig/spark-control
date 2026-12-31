@@ -8,6 +8,9 @@ New entries go under **Unreleased**; a release renames that section to the versi
 ### Added
 - vLLM: Muse Glimmer 1.5 30B Derisked (Blackfrost's derisked NVFP4 + FP8 build with BF16 vision, DFlash-2 drafts, 1M-token window, and Yap/OG modes).
 
+### Changed
+- vLLM is now the 30 December nightly (0.36.0rc1.dev1139): press Update on the vLLM page to get it. Muse Glimmer 1.5 runs on it as it is, without the patched model file. Saved models switch over on their own.
+
 ### Fixed
 - Models: the Context column shows custom models' context window (from `--max-model-len` in the start command, or the Context Window set on the model's page) instead of a dash.
 - API: requests sent just as the engine closes an idle connection (about 5 seconds after the last one on vLLM) no longer fail with a 502; the gateway sends them again on a new connection.

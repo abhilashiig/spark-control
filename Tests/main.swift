@@ -1385,6 +1385,14 @@ check(HF.parseStatus("LLAMA|b13171-mix-036ab38\nLLAMA|").llama == "b13171-mix-03
       "llama.cpp release is read from the status")
 check(HF.quants([HF.File(path: "model-00001-of-00002.safetensors", size: 5)]).isEmpty, "no gguf, no quants")
 
+// Names: a bits-per-weight label is a quant, and a file name used as one doesn't repeat the repo's
+func ggufName(_ repo: String, _ file: String) -> String { HF.modelName(repo, HF.quants([HF.File(path: file, size: 1)])[0]) }
+let oraName = ggufName("oracomputing/Muse-Glimmer-1.5-30B-Ora-GGUF", "Muse-Glimmer-1.5-30B-Ora-3.1bpw.gguf")
+check(oraName == "Muse-Glimmer-1.5-30B-Ora 3.1bpw" && Recipe(name: oraName, startCommand: "", stopCommand: "").apiID == "muse-glimmer-1.5-30b-ora-3.1bpw"
+      && ggufName("a/M-GGUF", "M-4bpw.gguf") == "M 4bpw" && ggufName("a/M-GGUF", "M-ud-q4_k_xl.gguf") == "M UD-Q4_K_XL"
+      && ggufName("a/M-7B-GGUF", "m-7b-special.gguf") == "m-7b-special" && ggufName("a/M-GGUF", "other.gguf") == "M other",
+      "a GGUF model is named after its repo and quant, once each")
+
 // GGUF models on vLLM (the ora-vllm plugin)
 let oraInfo = HF.parseGGUF(Data(#"{"id":"o/M-GGUF","gguf":{"total":27854794240,"architecture":"muse-glimmer","context_length":1048576},"cardData":{"base_model":["meta/M"]}}"#.utf8))
 check(oraInfo.gguf.arch == "muse-glimmer" && oraInfo.gguf.context == 1_048_576 && oraInfo.gguf.parameters == 27_854_794_240 && oraInfo.bases == ["meta/M"]
@@ -1416,6 +1424,10 @@ check(ora.contains(#"S="$H/models--Org--M-GGUF";"#) && ora.contains(#"/models--O
 check(ora.contains(#"NVFP4-assistant"; [ -e "$D/snapshots/$(cat "$D/refs/main" 2>/dev/null)/model.safetensors" ] || "$HF" download 'meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant' || { echo "✗ Couldn't download the drafter"; exit 1; };"#)
       && ora.contains(#""model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15"#) && !oraPlain.contains("NVFP4-assistant") && !oraPlain.contains("--speculative-config"),
       "the drafter's weights are fetched only when it was chosen and isn't on the Spark")
+var oraImages = oraRecipe; oraImages.images = true
+check(!oraImages.takesImages && oraImages.isTextOnly && !Recipe(name: "x", startCommand: lc, stopCommand: "").isTextOnly, "a GGUF model on vLLM never takes images")
+check(Benchmark.weightsDescription(for: oraRecipe) == "Org/M-GGUF, Q4_K_M" && Benchmark.weightsDescription(for: Recipe(name: "x", startCommand: lc, stopCommand: "", upstreamModel: "x")) == "Org/M-GGUF, BF16",
+      "a benchmark names the GGUF repo and quant it measured")
 check(oraRecipe.servedName == "m-q4" && oraRecipe.contextWindow == 65536 && VLLM.memoryFraction(of: ora) == 0.31 && oraRecipe.migrated(defaultPort: 1).startCommand == ora,
       "a plugin model has vLLM's served name, context and memory, and a load leaves its command alone")
 check(OraVLLM.startCommand(repo: "a/b", model: "x", gguf: oraQwen, name: "x", port: 1, memoryGB: 20, drafter: true)

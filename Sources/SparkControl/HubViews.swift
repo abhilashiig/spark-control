@@ -150,9 +150,7 @@ extension AppState {
     /// A model for one quant, on a port of its own so it can run beside others. Its engine's name is added when
     /// another model already has the name.
     private func ggufRecipe(_ repo: String, _ quant: HF.Quant, engine: String) -> (Recipe, port: Int) {
-        var name = String(repo.split(separator: "/").last ?? "")
-        if name.lowercased().hasSuffix("-gguf") { name.removeLast(5) }
-        var r = Recipe(name: name + " " + quant.tag, startCommand: "", stopCommand: "")
+        var r = Recipe(name: HF.modelName(repo, quant), startCommand: "", stopCommand: "")
         if config.recipes.contains(where: { $0.apiID == r.apiID }) { r.name += " " + engine }
         let port = freePort(from: config.device?.backendPort ?? 18300)
         r.port = port
@@ -173,7 +171,6 @@ extension AppState {
         r.stopCommand = OraVLLM.stopCommand(r.apiID)
         r.timeout = 2400
         r.vllm = OraVLLM.id
-        r.images = false
         r.backendKey = key
         config.recipes.append(r)
         return r.id

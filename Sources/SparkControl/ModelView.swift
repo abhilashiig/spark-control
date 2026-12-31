@@ -381,12 +381,14 @@ struct ModelView: View {
                 Hairline()
                 row("Thinking Effort", sub: "For requests that don't set one.") { effortPicker(r) }
             }
-            Hairline()
-            row("Image input") {
-                Toggle("Image input", isOn: Binding { r.wrappedValue.takesImages } set: {
-                    r.wrappedValue.images = $0
-                    if r.wrappedValue.tensorfold != nil { r.wrappedValue.startCommand = TensorFold.withVision(r.wrappedValue.startCommand, $0) }
-                }).labelsHidden()
+            if !r.wrappedValue.isTextOnly {
+                Hairline()
+                row("Image input") {
+                    Toggle("Image input", isOn: Binding { r.wrappedValue.takesImages } set: {
+                        r.wrappedValue.images = $0
+                        if r.wrappedValue.tensorfold != nil { r.wrappedValue.startCommand = TensorFold.withVision(r.wrappedValue.startCommand, $0) }
+                    }).labelsHidden()
+                }
             }
             if r.wrappedValue.servedContext == nil {
                 Hairline()

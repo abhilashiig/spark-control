@@ -254,7 +254,7 @@ enum HF {
 
     /// One quant of a GGUF repo: a single file, or the parts of a split one.
     struct Quant: Identifiable, Hashable {
-        /// Its quant label (Q4_K_M, UD-Q4_K_XL, BF16), or the file name when several files share one.
+        /// Its quant label (Q4_K_M, UD-Q4_K_XL, BF16, 3.1bpw), or the file name when several files share one.
         var tag: String
         /// Paths in the repo, first part first.
         var files: [String]
@@ -262,7 +262,7 @@ enum HF {
         var id: String { files[0] }
     }
 
-    private static let quantLabel = try! Regex(#"(?i)(?:^|[-_.])((?:UD-)?(?:I?Q[0-9]+(?:_[A-Z0-9]+)*|TQ[0-9]_[0-9]|MXFP4(?:_MOE)?|BF16|F16|F32))(?=[-_.]|$)"#)
+    private static let quantLabel = try! Regex(#"(?i)(?:^|[-_.])((?:UD-)?(?:I?Q[0-9]+(?:_[A-Z0-9]+)*|TQ[0-9]_[0-9]|MXFP4(?:_MOE)?|BF16|F16|F32|[0-9]+(?:\.[0-9]+)?bpw))(?=[-_.]|$)"#)
     private static let splitSuffix = try! Regex(#"-[0-9]{5}-of-[0-9]{5}$"#)
 
     private static func isModel(_ path: String) -> Bool {
@@ -282,7 +282,7 @@ enum HF {
             var stem = String(f.path.dropLast(5))
             stem.replace(splitSuffix, with: "")
             let name = String(stem.split(separator: "/").last ?? "")
-            let tag = name.matches(of: quantLabel).last?.output[1].substring.map { $0.uppercased() } ?? name
+            let tag = name.matches(of: quantLabel).last?.output[1].substring.map { $0.uppercased().replacingOccurrences(of: "BPW", with: "bpw") } ?? name
             groups[stem, default: Quant(tag: tag, files: [], bytes: 0)].files.append(f.path)
             groups[stem]?.bytes += f.size
         }
@@ -293,6 +293,21 @@ enum HF {
                 .replacingOccurrences(of: ".gguf", with: "")
         }
         return list.sorted { ($0.bytes, $0.tag) < ($1.bytes, $1.tag) }
+    }
+
+    /// What a model set up from one quant is called: the repo's name and the quant, or just the quant when it's a file
+    /// name that already starts with the repo's.
+    static func modelName(_ repo: String, _ quant: Quant) -> String {
+        var name = String(repo.split(separator: "/").last ?? "")
+        if name.lowercased().hasSuffix("-gguf") { name.removeLast(5) }
+        return quant.tag.lowercased().hasPrefix(name.lowercased()) ? quant.tag : name + " " + quant.tag
+    }
+
+    /// The repo and quant a start command made from a GGUF quant serves.
+    static func servedGGUF(_ command: String) -> String? {
+        guard let repo = command.firstMatch(of: #/\/models--([^"\/]+)"/#)?.output.1, let file = command.firstMatch(of: #/'([^']+\.gguf)'/#)?.output.1,
+              let tag = quants([File(path: String(file), size: 0)]).first?.tag else { return nil }
+        return repo.replacingOccurrences(of: "--", with: "/") + ", " + tag
     }
 
     /// The vision projector a GGUF repo ships, F16 first (llama.cpp reads any; F32 is twice the size for nothing).

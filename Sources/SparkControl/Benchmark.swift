@@ -44,7 +44,7 @@ enum Benchmark {
     }
 
     /// The weights a run against `recipe` uses: the catalog checkpoint (its id names the quantization,
-    /// e.g. `nvidia/Qwen3.8-27B-NVFP4`), else the backend model id. nil when the recipe names neither.
+    /// e.g. `nvidia/Qwen3.8-27B-NVFP4`), a GGUF repo and its quant, else the backend model id. nil when the recipe names neither.
     static func weightsDescription(for recipe: Recipe) -> String? {
         if let v = recipe.vllm, let m = VLLM.model(v) {
             // A switched-on LoRA adapter is part of the weights that were measured.
@@ -52,7 +52,7 @@ enum Benchmark {
             return m.repo.id
         }
         if let t = recipe.tensorfold, let m = TensorFold.model(t) { return m.repo.id }
-        return recipe.upstreamModel.isEmpty ? nil : recipe.upstreamModel
+        return HF.servedGGUF(recipe.startCommand) ?? (recipe.upstreamModel.isEmpty ? nil : recipe.upstreamModel)
     }
 
     static let marker = "__SPARK_BENCH_RESULT__"

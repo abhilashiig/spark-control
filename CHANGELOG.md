@@ -13,6 +13,8 @@ New entries go under **Unreleased**; a release renames that section to the versi
 - vLLM is now the 30 December nightly (0.36.0rc1.dev1139): press Update on the vLLM page to get it. Muse Glimmer 1.5 runs on it as it is, without the patched model file. Saved models switch over on their own.
 
 ### Fixed
+- Hugging Face: a GGUF whose quant is given in bits per weight (`3.1bpw`) is named after it, not its whole file name, so the model's name and API ID no longer repeat the repo's name. Other unusual file names don't repeat it either. Models already set up keep their API ID; remove and set them up again for the short one.
+- Benchmark: GGUF models show the repo and quant they were measured with, not the API ID.
 - Models: the Context column shows custom models' context window (from `--max-model-len` in the start command, or the Context Window set on the model's page) instead of a dash.
 - API: requests sent just as the engine closes an idle connection (about 5 seconds after the last one on vLLM) no longer fail with a 502; the gateway sends them again on a new connection.
 - Mistral 5 Nano (NemoChonk) models are recognised as thinking models, with their own levels (Low, High and Max) in Chat, Kilo, Pi and the API. They can't turn thinking off, so Off isn't offered.

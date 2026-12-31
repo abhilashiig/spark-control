@@ -170,10 +170,13 @@ struct Recipe: Codable, Identifiable, Hashable {
     var hasReasoning: Bool {
         reasoning ?? (effortLevels != nil || startCommand.contains("--reasoning-parser") || ids.contains(#/qwen[34]|nemotron|deepseek|gpt-oss|gemma-?\s?4|glm|kimi|think|laguna|inkling/#))
     }
+    /// Serves text whatever its family: GGUF models on vLLM start without a vision encoder.
+    var isTextOnly: Bool { vllm == OraVLLM.id }
+
     /// TensorFold serves images only with --vision, so its start command decides; elsewhere the toggle,
     /// else families that ship a vision encoder.
     var takesImages: Bool {
-        tensorfold != nil ? startCommand.contains(" --vision")
+        isTextOnly ? false : tensorfold != nil ? startCommand.contains(" --vision")
             : images ?? ids.contains(#/qwen3\.[6-9]|qwen4|gemma-?\s?4|[-\s]vl\b|vision|inkling|nemochonk/#)
     }
 
